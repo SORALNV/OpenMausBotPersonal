@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -425,7 +425,7 @@ export async function runReadOnly(argv, { binary = DEFAULT_BINARY, config = DEFA
   return output;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1])).href || import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href)) {
   try { process.stdout.write(JSON.stringify(await runReadOnly(process.argv.slice(2))) + "\n"); }
   catch (error) {
     process.stdout.write(JSON.stringify({ version: 1, complete: false, error: safeError(error), entries: [] }) + "\n");
