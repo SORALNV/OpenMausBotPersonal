@@ -443,6 +443,10 @@ describe("createAppTriggerHost", () => {
     await host.routes(context("POST", { ...createBody, conversationThreadId: "nowhere" }) as Parameters<typeof host.routes>[0]);
     expect(answers.at(-1)).toMatchObject({ status: 404, body: { error: expect.stringContaining("chat this bot already has") } });
     expect(host.manager.list()).toEqual([]);
+    // An automation with no pinned chat of its own is still created: the pin is optional.
+    await host.routes(context("POST", createBody) as Parameters<typeof host.routes>[0]);
+    expect(answers.at(-1)?.status).toBe(201);
+    await host.manager.remove(host.manager.list()[0]!.id);
     await host.routes(context("POST", { ...createBody, conversationThreadId: "narrow-chat" }) as Parameters<typeof host.routes>[0]);
     expect(answers.at(-1)?.status).toBe(201);
     const created = host.manager.list()[0]!;

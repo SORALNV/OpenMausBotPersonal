@@ -63,9 +63,9 @@ function status(error: unknown): number {
 
 /** The chat every run of the automation works in: it must be one the bot already has, so a typo can never silently
  *  start new chats. */
-function pinnedThreadInput(store: AppTriggerHostDeps["store"], bot: Bot | null | undefined, value: unknown): { conversationThreadId: string } {
+function pinnedThreadInput(store: AppTriggerHostDeps["store"], bot: Bot | null | undefined, value: unknown): { conversationThreadId?: string } {
   const threadId = typeof value === "string" ? value.trim() : "";
-  if (!threadId) throw new AppTriggerError("A pinned conversation takes the threadId of a chat the bot already has.");
+  if (!threadId) return {};
   if (!store.taskByThread(bot?.id ?? "", threadId)) throw new AppTriggerError("The pinned conversation must be a chat this bot already has.", 404);
   return { conversationThreadId: threadId };
 }
