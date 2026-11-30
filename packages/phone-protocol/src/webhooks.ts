@@ -9,6 +9,7 @@ export interface WebhookTrigger {
   prompt: string;
   botId: string;
   runOn: RoutineRunOn;
+  delivery?: "run" | "post";
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
@@ -38,6 +39,8 @@ export interface WebhookTrigger {
   maxPendingRuns?: number;
   /** Each run continues this webhook's previous run conversation instead of starting a new one. */
   sameConversation?: boolean;
+  /** Run in a hidden conversation and report its reply to the bot's main chat. */
+  reportToMain?: boolean;
 }
 
 export interface WebhookTriggerInput {
@@ -56,6 +59,8 @@ export interface WebhookTriggerInput {
   /** 1–50; `null` goes back to the default. */
   maxPendingRuns?: number | null;
   sameConversation?: boolean;
+  /** Run in a hidden conversation and report its reply to the bot's main chat. */
+  reportToMain?: boolean;
 }
 
 export interface WebhookVerificationSample {
@@ -83,6 +88,7 @@ export interface WebhookAttempt {
 }
 
 export interface WebhookIngressStatus {
+  mainReports?: boolean;
   available: boolean;
   baseUrl: string;
   error?: string;

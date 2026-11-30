@@ -9409,9 +9409,11 @@ async function undoAppliedChange(res: ServerResponse, threadId: string, requestI
   json(res, 200, { ok: true, undone: true, ...(result.state === "already_undone" ? { alreadyUndone: true } : {}) });
 }
 
+const webhookMainReports = () => !CLOUD_HOME && !HOSTED_WORKSPACE && !sharedMembership();
 const webhooks = new WebhookManager({
   emit: broadcast,
   botState: unattendedDispatchState,
+  mainReportThread: (botId) => { if (!webhookMainReports() || store.bot(botId)?.hidden) return undefined; const thread = botMainThread(botId); return thread && store.taskByThread(botId, thread)?.archivedAt === undefined ? thread : undefined; },
   enqueue: (input) => { const capped = usageCapGate.refusal(input.botId, input.byPerson === true, threadLanguage(store.bot(input.botId)?.threadId ?? "")); if (capped) throw Object.assign(new Error(capped), { status: 429, code: USAGE_CAP_CODE }); return routines!.enqueueWebhook(input); },
   findRun: (webhookId, deliveryId) => routines!.webhookRunReceipt(webhookId, deliveryId),
   cancelQueued: (webhookId, message) => routines!.cancelQueuedWebhook(webhookId, message),
@@ -9452,6 +9454,7 @@ try {
 
 const webhookIngressStatus = () => ({
   available: Boolean(webhookIngress),
+  mainReports: webhookMainReports(),
   baseUrl: webhookIngress?.baseUrl ?? `http://127.0.0.1:${WEBHOOK_PORT}`,
   ...(webhookIngressError ? { error: webhookIngressError } : {}),
 });

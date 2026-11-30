@@ -1,9 +1,10 @@
 // The editor for an automation that runs when another app sends something: who does it and what it does, with the
 // rest under More. The words a person sees never say webhook, endpoint or payload.
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Cloud, Laptop, Loader2, X } from "lucide-react";
 
 import { BotAvatar } from "@/components/Avatar";
+import { Switch } from "@/components/SettingsPrimitives";
 import { useModalDialog } from "@/hooks/use-modal-dialog";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -26,12 +27,18 @@ export function WebhookEditor({ webhook, bots, initialBotId, onClose, onCredenti
   const [name, setName] = useState(webhook?.name ?? "");
   const [prompt, setPrompt] = useState(webhook?.prompt ?? "");
   const [runOn, setRunOn] = useState<RoutineRunOn>(webhook?.runOn ?? "maus");
+  const [reportToMain, setReportToMain] = useState(webhook?.reportToMain === true);
   const [eventTypes, setEventTypes] = useState((webhook?.eventTypes ?? []).join(", "));
   const [maxPendingRuns, setMaxPendingRuns] = useState(webhook?.maxPendingRuns?.toString() ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
+  const reportId = useId();
   useModalDialog(dialogRef, onClose);
+  const desktop = typeof window === "undefined" ? undefined : window.ogb;
+  const canConfigureReports = state.webhookIngress?.mainReports === true && webhook?.delivery !== "post"
+    && Boolean(desktop?.platform) && desktop?.remoteClient?.active !== true;
+  const reportBlocksCloud = canConfigureReports && reportToMain;
   const cloudReady = Boolean(state.config?.box.configured && boatCapableEngine(state.instances, bots.find((bot) => bot.id === botId)?.modelSelection.instanceId)?.snapshot.state === "available");
 
   const save = async () => {
@@ -42,6 +49,7 @@ export function WebhookEditor({ webhook, bots, initialBotId, onClose, onCredenti
       return;
     }
     const input: WebhookTriggerInput = { name: name.trim() || suggestedName(prompt, bot), prompt: prompt.trim(), botId, runOn, ...webhookActivationDefaults(webhook), eventTypes: eventTypes.split(",").map((value) => value.trim()).filter(Boolean), maxPendingRuns: pendingLimit };
+    if (canConfigureReports && reportToMain !== (webhook?.reportToMain === true)) input.reportToMain = reportToMain;
     setSaving(true);
     setError("");
     try {
@@ -87,9 +95,19 @@ export function WebhookEditor({ webhook, bots, initialBotId, onClose, onCredenti
                 <div className="mb-2 text-[12px] font-medium text-ink-secondary">{t("automations.editor.app.runOn")}</div>
                 <div className="grid grid-cols-2 gap-2">
                   <button type="button" onClick={() => setRunOn("maus")} className={cn("flex items-center gap-2 rounded-xl border p-3 text-left text-[13px] font-medium text-ink", runOn === "maus" ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-panel hover:bg-raised/60")}><Laptop size={14} />{t("automations.editor.app.thisComputer")}</button>
-                  <button type="button" disabled={!cloudReady && runOn !== "cloud"} onClick={() => setRunOn("cloud")} className={cn("flex items-center gap-2 rounded-xl border p-3 text-left text-[13px] font-medium text-ink disabled:cursor-not-allowed disabled:opacity-45", runOn === "cloud" ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-panel hover:bg-raised/60")}><Cloud size={14} />{t("automations.editor.app.cloud")}</button>
+                  <button type="button" disabled={reportBlocksCloud || (!cloudReady && runOn !== "cloud")} aria-describedby={reportBlocksCloud ? `${reportId}-local` : undefined} onClick={() => setRunOn("cloud")} className={cn("flex items-center gap-2 rounded-xl border p-3 text-left text-[13px] font-medium text-ink disabled:cursor-not-allowed disabled:opacity-45", runOn === "cloud" ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-panel hover:bg-raised/60")}><Cloud size={14} />{t("automations.editor.app.cloud")}</button>
                 </div>
               </div>
+              {canConfigureReports && (
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <label htmlFor={reportId} className="block text-[13px] font-medium leading-[18px] text-ink">{t("automations.editor.app.reportToMain")}</label>
+                    <p id={`${reportId}-help`} className="mt-1 text-[12px] leading-4 text-ink-secondary">{t("automations.editor.app.reportToMainHelp")}</p>
+                    {(reportBlocksCloud || runOn === "cloud") && <p id={`${reportId}-local`} className="mt-1 text-[12px] leading-4 text-ink-secondary">{t("automations.editor.app.reportToMainLocal")}</p>}
+                  </div>
+                  <Switch id={reportId} aria-describedby={`${reportId}-help${runOn === "cloud" ? ` ${reportId}-local` : ""}`} checked={reportToMain} disabled={saving || (runOn === "cloud" && !reportToMain)} onClick={() => setReportToMain((value) => !value)} />
+                </div>
+              )}
               <label className="block"><span className="mb-1.5 block text-[12px] font-medium text-ink-secondary">{t("automations.editor.app.events")}</span><input value={eventTypes} onChange={(event) => setEventTypes(event.target.value)} placeholder="push, workflow_run" className={FIELD} /><span className="mt-1.5 block text-[11px] text-ink-secondary">{t("automations.editor.app.eventsHelp")}</span></label>
               <label className="block"><span className="mb-1.5 block text-[12px] font-medium text-ink-secondary">{t("automations.editor.app.limit")}</span><input type="number" inputMode="numeric" min={1} max={WEBHOOK_MAX_PENDING_RUNS_LIMIT} step={1} value={maxPendingRuns} onChange={(event) => setMaxPendingRuns(event.target.value)} placeholder={String(WEBHOOK_DEFAULT_MAX_PENDING_RUNS)} className={FIELD} /><span className="mt-1.5 block text-[11px] text-ink-secondary">{t("automations.editor.app.limitHelp", { count: WEBHOOK_DEFAULT_MAX_PENDING_RUNS })}</span></label>
             </div>

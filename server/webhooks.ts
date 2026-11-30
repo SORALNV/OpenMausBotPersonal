@@ -70,9 +70,11 @@ export interface WebhookManagerOptions {
     deliveryId: string;
     receivedAt: number;
     sameConversation?: boolean;
+    resultsThreadId?: string;
     /** The person's own Run now test, not an outside delivery. */
     byPerson?: boolean;
   }) => { id: string };
+  mainReportThread?: (botId: string) => string | undefined;
   cancelQueued?: (webhookId: string, message: string) => void;
   pendingRuns?: (webhookId: string) => number;
   /** delivery:"post" sink: lands in the trigger's own stable thread, never a caller-supplied one. */
@@ -125,6 +127,7 @@ const triggerInputSchema = z.object({
   payloadFilter: payloadFilterSchema.nullable().optional(),
   maxPendingRuns: maxPendingRunsSchema.nullable().optional(),
   sameConversation: z.boolean().optional(),
+  reportToMain: z.boolean().optional(),
 });
 const triggerPatchSchema = triggerInputSchema.partial();
 const verificationSampleSchema = z.object({
@@ -157,6 +160,7 @@ const storedWebhookSchema = z.object({
   // A hand-edited value out of range falls back to the default instead of making the file unreadable.
   maxPendingRuns: maxPendingRunsSchema.optional().catch(undefined),
   sameConversation: z.boolean().optional().catch(undefined),
+  reportToMain: z.boolean().optional().catch(undefined),
   secretHash: z.string().regex(/^[a-f0-9]{64}$/),
   /** The current secret, sealed under WEBHOOK_KEY_FILE beside this file, so the person and the owning bot get the same
    * address back. Never in a public trigger or a workspace backup; absent for a webhook made before it was kept. */
@@ -289,6 +293,10 @@ function cleanInput(input: WebhookTriggerInput): CleanWebhookInput {
   if (groupId) clean.groupId = groupId;
   if (typeof input.maxPendingRuns === "number") clean.maxPendingRuns = input.maxPendingRuns;
   if (input.sameConversation) clean.sameConversation = true;
+  if (input.reportToMain) {
+    if (clean.delivery === "post" || clean.runOn !== "maus") fail(400, "Main chat reports require a webhook that runs on this computer");
+    clean.reportToMain = true;
+  }
   return clean;
 }
 
@@ -463,6 +471,7 @@ export class WebhookManager {
     const clean = cleanInput(parseTriggerInput(input));
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
     if (clean.groupId) this.assertRoomMember(clean.botId, clean.groupId);
+    if (clean.reportToMain && !this.options.mainReportThread?.(clean.botId)) fail(400, "No eligible main chat for webhook reports");
     const now = this.now();
     const secret = newSecret();
     const trigger: StoredWebhookTrigger = {
@@ -526,15 +535,18 @@ export class WebhookManager {
       payloadFilter: patch.payloadFilter === undefined ? trigger.payloadFilter : patch.payloadFilter,
       maxPendingRuns: patch.maxPendingRuns === undefined ? trigger.maxPendingRuns : patch.maxPendingRuns,
       sameConversation: patch.sameConversation ?? trigger.sameConversation,
+      reportToMain: patch.reportToMain ?? trigger.reportToMain,
     });
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
     if (clean.groupId) this.assertRoomMember(clean.botId, clean.groupId);
+    if (clean.reportToMain && !this.options.mainReportThread?.(clean.botId)) fail(400, "No eligible main chat for webhook reports");
     Object.assign(trigger, clean, { updatedAt: this.now() });
     if (!clean.eventTypes?.length) delete trigger.eventTypes;
     if (!clean.payloadFilter) delete trigger.payloadFilter;
     if (!clean.groupId) delete trigger.groupId;
     if (clean.maxPendingRuns === undefined) delete trigger.maxPendingRuns;
     if (!clean.sameConversation) delete trigger.sameConversation;
+    if (!clean.reportToMain) delete trigger.reportToMain;
     if (patch.enabled === false) {
       this.options.cancelQueued?.(trigger.id, "The webhook was paused before this delivery started");
     }
@@ -820,6 +832,8 @@ export class WebhookManager {
       this.emit(trigger);
       return { deliveryId, duplicate: false };
     }
+    const resultsThreadId = trigger.reportToMain ? this.options.mainReportThread?.(trigger.botId) : undefined;
+    if (trigger.reportToMain && !resultsThreadId) fail(409, "No eligible main chat for webhook reports");
     const run = this.options.enqueue({
       webhookId: trigger.id,
       webhookName: trigger.name,
@@ -828,7 +842,7 @@ export class WebhookManager {
       runOn: trigger.runOn,
       deliveryId,
       receivedAt: now,
-      sameConversation: trigger.sameConversation,
+      ...(resultsThreadId ? { resultsThreadId } : { sameConversation: trigger.sameConversation }),
       ...(byPerson ? { byPerson: true } : {}),
     });
     this.deliveries.push({ key: `${trigger.endpointId}:${deliveryId}`, runId: run.id, at: now });

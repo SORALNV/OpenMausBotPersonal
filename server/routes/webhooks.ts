@@ -10,7 +10,7 @@ import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
 
 export interface WebhookRouteDeps {
   webhooks: WebhookManager;
-  ingress: () => { available: boolean; baseUrl: string; error?: string };
+  ingress: () => { available: boolean; baseUrl: string; error?: string; mainReports?: boolean };
   visible: (auth: RequestAuth) => { everything: boolean; bot(id: string): boolean; group(id: string): boolean };
 }
 
