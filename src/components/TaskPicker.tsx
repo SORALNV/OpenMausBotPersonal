@@ -427,7 +427,7 @@ function ConversationTaskPicker({
 
 export function BotActivityPicker({ bot }: { bot: Bot }) {
   const { state, dispatch } = useStore();
-  const showThreads = botThreadsShown(bot, useShowThreads());
+  const showThreads = botThreadsShown(useShowThreads());
   const background = (bot.tasks ?? []).filter(task => isBackgroundThread(task) && (task.busy || task.waitingForTeammates || task.activity === "waiting-on-you" || task.activity === "working"))
     .map(task => ({ ...task, queued: Boolean(state.pendingQueued[task.threadId]?.length) }));
   const activity = (showThreads ? background : [...threadsWhenTreeHidden(bot, state.pendingQueued), ...background])
@@ -452,7 +452,7 @@ export function BotActivityPicker({ bot }: { bot: Bot }) {
 
 export function TaskPicker({ bot }: { bot: Bot }) {
   const { state, dispatch } = useStore();
-  const showThreads = botThreadsShown(bot, useShowThreads());
+  const showThreads = botThreadsShown(useShowThreads());
   if (!showThreads) return null;
   return (
     <ConversationTaskPicker

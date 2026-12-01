@@ -155,6 +155,25 @@ describe("pinned circle thread list", () => {
   });
 });
 
+describe("a Personal build's pinned circle", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("offers no per-bot thread list or new-thread control, whatever the thread setting", () => {
+    vi.stubEnv("VITE_OMB_PERSONAL", "1");
+    const tasks = [
+      { threadId: "thread-atlas", title: "Current", createdAt: 2 },
+      { threadId: "thread-earlier", title: "Earlier", createdAt: 1 },
+    ] as Bot["tasks"];
+    for (const show of [true, false]) {
+      threads.show = show;
+      const markup = renderCircle(bot({ tasks }));
+      expect(markup).not.toContain("Expand Atlas threads");
+      expect(markup).not.toContain("New thread");
+      expect(renderToStaticMarkup(createElement(PinnedCircleThreadPanel, row(bot({ tasks }))))).toBe("");
+    }
+  });
+});
+
 describe("pinned circle order", () => {
   const atlas = bot();
   const beacon = bot({ id: "beacon", threadId: "thread-beacon", name: "Beacon" });

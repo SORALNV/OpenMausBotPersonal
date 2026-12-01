@@ -180,7 +180,7 @@ export interface WireTask extends InboxTask {
   turnStartedAt?: number;
   /** Authoritative NativeConnect state and live steer availability; server-derived, never persisted. */
   nativeOmpStatus?: { state: string; canSteer: boolean };
-  /** Automatic work stays out of the normal conversation list; false explicitly promotes it. */ background?: boolean;
+  /** Automatic work stays out of the normal conversation list; false explicitly promotes it. */ background?: boolean; /** A hidden thread the bot opened on itself with sub_threads: background, invisible to the person and exempt from the idle-thread sweep, and its history is the bot's own scratch to delete. */ subThread?: true;
   /** Where this conversation works when pinned; absent = follow the bot. */
   surface?: Surface;
   /** The pin above was set by the machine (an Auto turn or the bot's

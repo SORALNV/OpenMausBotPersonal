@@ -34,7 +34,7 @@ export function visibleNotificationThread(
 
 export function botOpensTo(bot: Pick<NotificationThreadOwner, "threadId" | "mainThreadId" | "tasks">, threadsShown: boolean): string {
   const selected = bot.tasks?.find(task => task.threadId === bot.threadId);
-  return (!botThreadsShown(bot, threadsShown) || Boolean(selected && isBackgroundThread(selected))) && bot.mainThreadId && bot.tasks?.some((task) => task.threadId === bot.mainThreadId)
+  return (!botThreadsShown(threadsShown) || Boolean(selected && isBackgroundThread(selected))) && bot.mainThreadId && bot.tasks?.some((task) => task.threadId === bot.mainThreadId)
     ? bot.mainThreadId : bot.threadId;
 }
 

@@ -114,7 +114,7 @@ const ASK_NOW = { approvalMode: "ask" as const, autoApprove: false, alwaysAllow:
 const TASK_PATCH_FIELDS = [
   "title", "projectId", "modelSelection", "approvalMode", "autoApprove", "alwaysAllow",
   "unread", "lastReadMessageId", "rewound", "archivedAt", "pinned", "pinnedMessageId", "resumeCursors", "lastInstanceId", "cwd",
-  "routineRunId", "background", "surface", "surfaceSource", "snoozedUntil", "link", "linkAuto", "appliedCompactionId", "contextFloor", "lastContextModel", "usage", "setupRequest", "botApi", "botApiAsOwner", "outside",
+  "routineRunId", "background", "subThread", "surface", "surfaceSource", "snoozedUntil", "link", "linkAuto", "appliedCompactionId", "contextFloor", "lastContextModel", "usage", "setupRequest", "botApi", "botApiAsOwner", "outside",
 ] as const satisfies readonly (keyof TaskRecord)[];
 export type TaskPatch = Partial<Pick<TaskRecord, typeof TASK_PATCH_FIELDS[number]>>;
 
@@ -2136,8 +2136,7 @@ export class Store {
     bot.pinnedMessageId = task.pinnedMessageId;
   }
 
-  createTask(botId: string, title?: string, activate = true, projectId?: string, openedBy?: TaskOpenedBy, approvalMode?: "ask" | "full",
-    modelSelection?: ModelSelection, cwd?: string, beforeShown?: (task: TaskRecord) => void, background = false): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, projectId?: string, openedBy?: TaskOpenedBy, approvalMode?: "ask" | "full", modelSelection?: ModelSelection, cwd?: string, beforeShown?: (task: TaskRecord) => void, background = false): TaskRecord | null {
     const bot = this.own(botId);
     if (!bot) return null;
     if (projectId !== undefined && !this.project(botId, projectId)) return null;
@@ -2155,6 +2154,10 @@ export class Store {
   createBackgroundTask(botId: string, title?: string, activate = false, projectId?: string, openedBy?: TaskOpenedBy, approvalMode?: "ask" | "full",
     modelSelection?: ModelSelection, cwd?: string, beforeShown?: (task: TaskRecord) => void): TaskRecord | null {
     return this.createTask(botId, title, activate, projectId, openedBy, approvalMode, modelSelection, cwd, beforeShown, true);
+  }
+
+  createSubThread(botId: string, title?: string, modelSelection?: ModelSelection, approvalMode?: "ask" | "full", fromThreadId?: string): TaskRecord | null {
+    const bot = this.own(botId); const task = bot && this.createTask(botId, title, false, undefined, { botId, name: bot.name, at: Date.now(), ...(fromThreadId ? { threadId: fromThreadId } : {}) }, approvalMode, modelSelection, undefined, undefined, true); return task ? (this.patchTask(botId, task.threadId, { subThread: true }) ?? task) : null;
   }
 
   forkTask(botId: string, sourceThreadId: string, messageId: string): TaskRecord | null {
@@ -2201,9 +2204,7 @@ export class Store {
   }
 
   switchTask(botId: string, threadId: string): BotRecord | null {
-    const bot = this.own(botId);
-    const task = bot?.tasks?.find((t) => t.threadId === threadId);
-    if (!bot || !task) return null;
+    const bot = this.own(botId); const task = bot?.tasks?.find((t) => t.threadId === threadId); if (!bot || !task) return null;
     this.commitBotChange(bot, "the thread switch", () => this.mirrorActiveTask(bot, task));
     this.emit({ type: "bot", botId });
     return bot;
@@ -2232,8 +2233,7 @@ export class Store {
   }
 
   deleteTask(botId: string, threadId: string): BotRecord | null {
-    const result = this.deleteTasks(botId, [threadId]);
-    return result?.deleted.length ? result.bot : null;
+    const result = this.deleteTasks(botId, [threadId]); return result?.deleted.length ? result.bot : null;
   }
 
   /** Transcript rows and bots.json commit together, so either failing leaves every task, log file and subscriber untouched. */

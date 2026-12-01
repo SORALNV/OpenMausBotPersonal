@@ -126,21 +126,31 @@ describe("task picker IME keyboard handling", () => {
 });
 
 describe("optional bot thread picker", () => {
-  it("exposes every explicitly created Personal thread when the global tree is hidden", () => {
+  it("renders nothing in a Personal build: one conversation per bot, no list and no create affordance", () => {
     vi.stubEnv("VITE_OMB_PERSONAL", "1");
+    expect(TaskPicker({ bot })).toBeNull();
+    fixture.showThreads = true;
+    expect(TaskPicker({ bot })).toBeNull();
     fixture.showThreads = false;
-    const picker = TaskPicker({ bot });
-    expect(picker?.props.tasks.map((task: { threadId: string }) => task.threadId)).toContain("idle");
-    picker?.props.onSwitch("idle");
-    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "switchTask", botId: "pepper", threadId: "idle" });
-    expect(renderToStaticMarkup(createElement(TaskPicker, { bot }))).toContain('aria-label="All threads"');
+    const idleBackground = { ...bot, tasks: [bot.tasks![0]!, { ...bot.tasks![1]!, background: true }] };
+    expect(TaskPicker({ bot: idleBackground })).toBeNull();
+    expect(renderToStaticMarkup(createElement(TaskPicker, { bot }))).not.toContain("All threads");
+    expect(renderToStaticMarkup(createElement(TaskPicker, { bot }))).not.toContain("New thread");
   });
 
-  it("keeps idle background work out of the Personal picker", () => {
+  it("keeps sibling activity reachable and selectable in a Personal build", () => {
     vi.stubEnv("VITE_OMB_PERSONAL", "1");
-    fixture.showThreads = false;
-    const candidate = { ...bot, tasks: [bot.tasks![0]!, { ...bot.tasks![1]!, background: true }] };
-    expect(TaskPicker({ bot: candidate })).toBeNull();
+    fixture.queued = { queued: [{ queueId: "pending" }] };
+    const markup = renderToStaticMarkup(createElement(BotActivityPicker, { bot }));
+    expect(markup).toContain('aria-label="Other activity (4)"');
+    expect(markup).toContain("Approval needed");
+    expect(markup).not.toContain("Quiet history");
+    expect(markup).not.toContain("All threads");
+    const picker = BotActivityPicker({ bot });
+    const select = picker!.props.children[0];
+    expect(select.type).toBe(Select);
+    select.props.onChange({ target: { value: "waiting" } });
+    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "switchTask", botId: "pepper", threadId: "waiting" });
   });
 
   it("keeps the usual picker when threads are shown", () => {

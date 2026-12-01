@@ -7,11 +7,11 @@ import { ensurePrivateDir, inspectPrivate, writePrivateTemp } from "./private-fi
 export const BOT_THREAD_SWEEP_MS = 10 * 60_000;
 export interface BotThreadCleanupPolicy { enabled: boolean; idleHours: number }
 const DEFAULT_POLICY: BotThreadCleanupPolicy = { enabled: true, idleHours: 24 };
-type Candidate = { createdAt: number; updatedAt?: number; lastThreadOrderAt?: number; askedAt?: number; background?: boolean; routineRunId?: string;
+type Candidate = { createdAt: number; updatedAt?: number; lastThreadOrderAt?: number; askedAt?: number; background?: boolean; subThread?: boolean; routineRunId?: string;
   openedBy?: { botId: string; at: number }; closedBy?: { at: number }; archivedAt?: number; pinned?: boolean; busy?: boolean; activity?: string };
 
 export function idleBotThread(task: Candidate, now: number, idleMs: number): boolean {
-  if ((!task.openedBy?.botId && !task.routineRunId && task.background !== true) || task.background === false || task.archivedAt !== undefined || task.pinned || task.busy || task.activity && task.activity !== "idle" && task.activity !== "dead") return false;
+  if ((!task.openedBy?.botId && !task.routineRunId && task.background !== true) || task.background === false || task.subThread === true || task.archivedAt !== undefined || task.pinned || task.busy || task.activity && task.activity !== "idle" && task.activity !== "dead") return false;
   const stamps = [task.createdAt, task.lastThreadOrderAt ?? task.updatedAt ?? task.createdAt, task.askedAt ?? 0, task.closedBy?.at ?? 0, task.openedBy?.at ?? 0];
   if (!Number.isFinite(now) || !Number.isFinite(idleMs) || idleMs <= 0 || stamps.some(stamp => !Number.isFinite(stamp))) return false;
   return now - Math.max(...stamps) > idleMs;

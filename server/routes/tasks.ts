@@ -72,6 +72,8 @@ export interface TaskRouteDeps {
   revokeInternalCapabilitiesForThread(threadId: string): void;
   stagedSkillCleanupsForThread(threadId: string): Array<{ botId: string; stagedId: string }>;
   rejectDeletedThreadSkillStages(cleanups: Array<{ botId: string; stagedId: string }>): void;
+  /** A Personal build keeps one visible conversation per bot: the refusal for opening a second one, absent otherwise. */
+  secondVisibleThreadRefusal?(botId: string): string | undefined;
   /** A person opened this conversation (a Team Cloud's Needs you lines for them there are done). */
   threadRead?(auth: RequestAuth, threadId: string): void;
 }
@@ -186,6 +188,8 @@ export function createTaskRoutes(deps: TaskRouteDeps): RouteHandler & { deleteTa
       if (body.select !== undefined && typeof body.select !== "boolean") return json(res, 400, { error: "select must be a boolean" });
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
+      const secondVisible = deps.secondVisibleThreadRefusal?.(bot.id);
+      if (secondVisible) return json(res, 400, { error: secondVisible });
       let cwd: string | undefined;
       if (body.cwd !== undefined) {
         // Choosing where its file tools run takes the same authority as editing the bot's folder.

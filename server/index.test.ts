@@ -11387,14 +11387,37 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("applies a bot's own chat-created trigger and a teammate's at once, each with its card", async () => {
+  it("applies a bot's own chat-created trigger and a Chief's for a teammate at once, each with its card", async () => {
     const bot = (await api("POST", "/api/bots", {})).body.bot;
+    // The teammate's failed run files an incident report that starts a fixture turn in the Chief's own "Problems to
+    // look at" task, which a bare interrupt cannot reach (it stops only the bot's default thread). Waiting for busy
+    // first keeps a report turn that is still dispatching from slipping past the stop.
+    const stopBusyTurns = async () => {
+      await expect.poll(async () => {
+        const current = (await api("GET", "/api/bots?messages=0")).body.bots
+          .find((candidate: { id: string }) => candidate.id === bot.id);
+        return Boolean(current?.busy);
+      }, { timeout: 5_000 }).toBe(true);
+      const working = (await api("GET", "/api/bots?messages=0")).body.bots
+        .find((candidate: { id: string }) => candidate.id === bot.id);
+      const tasks = (working?.tasks ?? []) as Array<{ threadId: string; busy?: boolean }>;
+      for (const task of tasks.filter((task) => task.busy)) {
+        expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: task.threadId })).status).toBe(200);
+      }
+      await expect.poll(async () => {
+        const settled = (await api("GET", "/api/bots?messages=0")).body.bots
+          .find((candidate: { id: string }) => candidate.id === bot.id);
+        return Boolean(settled?.busy);
+      }, { timeout: 5_000 }).toBe(false);
+    };
     let routineId = "";
     let orphanRoutineId = "";
     let legacyRoutineId = "";
     try {
       const selected = await api("PATCH", `/api/bots/${bot.id}`, {
         approvalMode: "ask",
+        // Only a Chief of Staff may put a routine on another bot (peer-roster.ts canAutomate).
+        chiefOfStaff: true,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       });
       expect(selected.status).toBe(200);
@@ -11551,6 +11574,9 @@ describe("harness HTTP API", () => {
       const crossRoutine = (await api("GET", "/api/routines")).body.routines
         .find((routine: { id: string }) => routine.id === crossProposal.result.resultId);
       expect(crossRoutine).toMatchObject({ botId: teammate.id, sourceThreadId: bot.threadId, enabled: true });
+      // While every bot is idle (the loopback-only section move refuses while any works; the runs below leave a hung
+      // fixture turn behind), move the teammate out of the Chief's department.
+      expect((await api("PATCH", `/api/bots/${teammate.id}`, { section: "Private routine work" })).status).toBe(200);
       expect((await api("PATCH", `/api/bots/${teammate.id}`, {
         modelSelection: { instanceId: "ghost", model: "unavailable-fixture" },
       })).status).toBe(200);
@@ -11583,7 +11609,6 @@ describe("harness HTTP API", () => {
       expect(crossStateAfterRun.bots.find((candidate: { id: string }) => candidate.id === teammate.id)
         ?.tasks.find((task: { threadId: string }) => task.threadId === teammate.threadId)?.unread).toBe(true);
 
-      expect((await api("PATCH", `/api/bots/${teammate.id}`, { section: "Private routine work" })).status).toBe(200);
       const movedRun = await api("POST", `/api/routines/${crossRoutine.id}/run`);
       expect(movedRun.status).toBe(201);
       await expect.poll(async () => {
@@ -11597,12 +11622,7 @@ describe("harness HTTP API", () => {
       await api("DELETE", `/api/bots/${teammate.id}`);
 
       // The fixture turn is hung: once stopped, the ghost provider forces a deterministic dispatch failure.
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
-      await expect.poll(async () => {
-        const current = (await api("GET", "/api/bots?messages=0")).body.bots
-          .find((candidate: { id: string }) => candidate.id === bot.id);
-        return Boolean(current?.busy);
-      }, { timeout: 5_000 }).toBe(false);
+      await stopBusyTurns();
       expect((await api("PATCH", `/api/bots/${bot.id}`, {
         modelSelection: { instanceId: "ghost", model: "unavailable-fixture" },
       })).status).toBe(200);

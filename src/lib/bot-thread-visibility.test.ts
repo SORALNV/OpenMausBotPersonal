@@ -1,19 +1,21 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { botThreadsShown } from "./bot-thread-visibility";
+import { botThreadsShown, personalSingleThread } from "./bot-thread-visibility";
 import { botOpensTo, openBot } from "@/state/thread-navigation";
 
 afterEach(() => vi.unstubAllEnvs());
 
-it("keeps explicit Personal conversations reachable in simple mode with thread display disabled", () => {
+it("opens the bot's main conversation in a Personal build, however many explicit threads it has", () => {
   vi.stubEnv("VITE_OMB_PERSONAL", "1");
   const bot = { id: "pi", threadId: "shelf", mainThreadId: "manager", tasks: [
     { threadId: "manager" }, { threadId: "mcp" }, { threadId: "shelf" },
   ] };
-  expect(botThreadsShown(bot, false)).toBe(true);
-  expect(botOpensTo(bot, false)).toBe("shelf");
+  expect(personalSingleThread()).toBe(true);
+  expect(botThreadsShown(false)).toBe(false);
+  expect(botThreadsShown(true)).toBe(false);
+  expect(botOpensTo(bot, false)).toBe("manager");
   const actions: unknown[] = [];
   openBot(action => actions.push(action), bot, false);
-  expect(actions).toEqual([{ type: "select", id: "pi" }]);
+  expect(actions).toEqual([{ type: "switchTask", botId: "pi", threadId: "manager" }]);
 });
 
 it("does not reintroduce automatic or archived threads into a single-conversation bot", () => {
@@ -23,14 +25,13 @@ it("does not reintroduce automatic or archived threads into a single-conversatio
     { threadId: "routine", routineRunId: "run" }, { threadId: "work", openedBy: { kind: "work" } },
     { threadId: "old", archivedAt: 1 },
   ] };
-  expect(botThreadsShown(bot, false)).toBe(false);
+  expect(botThreadsShown(false)).toBe(false);
   expect(botOpensTo(bot, false)).toBe("main");
-  expect(botThreadsShown(undefined, false)).toBe(false);
 });
 
 it("retains the configured upstream behavior outside the Personal build", () => {
   vi.stubEnv("VITE_OMB_PERSONAL", "0");
-  const bot = { tasks: [{ threadId: "one" }, { threadId: "two" }] };
-  expect(botThreadsShown(bot, false)).toBe(false);
-  expect(botThreadsShown(bot, true)).toBe(true);
+  expect(personalSingleThread()).toBe(false);
+  expect(botThreadsShown(false)).toBe(false);
+  expect(botThreadsShown(true)).toBe(true);
 });

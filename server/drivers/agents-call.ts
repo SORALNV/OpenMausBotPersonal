@@ -8,7 +8,7 @@ import { EMAIL_CREDENTIAL } from "../../shared/email.ts";
 import { noCloudComputerNote } from "../../shared/team-setup.ts";
 
 import { peerName } from "../peer-roster.ts";
-import { callCardTool, CARD_TOOL_NAMES } from "./agents-call-cards.ts";
+import { callCardTool, CARD_TOOL_NAMES } from "./agents-call-cards.ts"; import { callSubThreadsTool } from "./agents-sub-threads.ts";
 import { callTriggerTool, TRIGGER_TOOL_NAMES } from "./agents-call-triggers.ts";
 import { catalogProfileFromEnv, fullInputSchema, SHARED_COMPUTER_TOOL_NAMES } from "./agents-catalog.ts";
 import { harnessClientFromEnv } from "./agents-client.ts";
@@ -487,6 +487,7 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
       text: `${opened}${timing}${approval} Its result will be delivered to this conversation automatically (assignment id: ${assignmentId || "unknown"}). Acknowledge it, mention it to the person as #${threadTitle}, and finish your turn; do not check or wait for it in this turn.`,
     };
   }
+  if (name === "sub_threads") return callSubThreadsTool(args, api, BOT_ID, THREAD_ID);
   if (name === "burst") return callBurstTool(args, api);
   if (name === "list_models") {
     const search = typeof args.search === "string" ? args.search.trim() : "";
@@ -494,12 +495,8 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     if (r.error) return { text: `Couldn't list models: ${String(r.error)}`, isError: true };
     return { text: JSON.stringify(r) };
   }
-  if (name === "list_team_setup") {
-    return { text: JSON.stringify(await api("/api/internal/team-setup-catalog")) };
-  }
-  if (name === "list_team_library") {
-    return { text: JSON.stringify(await api("/api/internal/team-library")) };
-  }
+  if (name === "list_team_setup") return { text: JSON.stringify(await api("/api/internal/team-setup-catalog")) };
+  if (name === "list_team_library") return { text: JSON.stringify(await api("/api/internal/team-library")) };
   if (name === "propose_team_setup" || name === "propose_bot_deletion") {
     const deleting = name === "propose_bot_deletion";
     const result = await api(deleting ? "/api/internal/bot-deletion-requests" : "/api/internal/team-setup-requests", {

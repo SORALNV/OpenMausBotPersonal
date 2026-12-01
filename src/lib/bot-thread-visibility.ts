@@ -1,10 +1,8 @@
-import { isBackgroundThread, type BackgroundThread } from "../../shared/background-thread";
-
-export interface ThreadVisibilityOwner {
-  tasks?: ReadonlyArray<BackgroundThread & { archivedAt?: number }>;
+/** True in a Personal build, where each bot shows one conversation instead of its thread tree. */
+export function personalSingleThread(): boolean {
+  return import.meta.env.VITE_OMB_PERSONAL === "1";
 }
 
-export function botThreadsShown(bot: ThreadVisibilityOwner | undefined, configured: boolean): boolean {
-  return configured || (import.meta.env.VITE_OMB_PERSONAL === "1" &&
-    (bot?.tasks?.filter(task => !isBackgroundThread(task) && task.archivedAt === undefined).length ?? 0) > 1);
+export function botThreadsShown(configured: boolean): boolean {
+  return !personalSingleThread() && configured;
 }

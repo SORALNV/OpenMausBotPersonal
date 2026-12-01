@@ -23,8 +23,12 @@ it("expires only automatic threads, respects the boundary, and ignores housekeep
   expect(idleBotThread({ ...candidate, closedBy: { at: now } }, now, 24 * HOUR)).toBe(false);
 });
 
-it.each([{ pinned: true }, { busy: true }, { activity: "waiting-on-you" }, { activity: "working" }, { activity: "parked.computer" }, { archivedAt: old }, { background: false }, { createdAt: NaN }, { createdAt: now + HOUR }])("protects explicit retention and unsafe state %j", patch => {
+it.each([{ pinned: true }, { busy: true }, { activity: "waiting-on-you" }, { activity: "working" }, { activity: "parked.computer" }, { archivedAt: old }, { background: false }, { subThread: true }, { createdAt: NaN }, { createdAt: now + HOUR }])("protects explicit retention and unsafe state %j", patch => {
   expect(idleBotThread({ ...candidate, ...patch }, now, 24 * HOUR)).toBe(false);
+});
+
+it("never archives a sub-thread, however idle: the bot manages its own hidden scratch", () => {
+  expect(idleBotThread({ createdAt: old, background: true, subThread: true, openedBy: { botId: "synthetic-opener", at: old } }, now, 24 * HOUR)).toBe(false);
 });
 
 it("archives once, clears obsolete notifications, retains every transcript and switches to the human main thread", () => {

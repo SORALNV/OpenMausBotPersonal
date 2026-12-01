@@ -610,7 +610,7 @@ import { createInternalAppSettingsRoutes, createWindowPrefs } from "./routes/app
 import { createAppSettings } from "./app-settings/host.ts"; import { createPictureFiles } from "./app-settings/picture-file.ts";
 import { routeBackedRegistry } from "./app-settings/registry.ts";
 import { createTrustAnswers } from "./host/trust-answers.ts";
-import { createInternalThreadRoutes } from "./routes/internal-threads.ts";
+import { createInternalThreadRoutes } from "./routes/internal-threads.ts"; import { subThreadsRoute } from "./sub-threads.ts"; import { archiveExtraVisibleThreads, openVisibleThreads, SINGLE_VISIBLE_THREAD_REFUSAL, singleVisibleSelfThreadRefusal } from "./visible-thread-cap.ts";
 import { createBrowserEvidenceRoutes } from "./routes/browser-evidence.ts";
 import { createSignInCardRoutes } from "./routes/sign-in-cards.ts";
 import { createInternalChiefTeamRoutes } from "./routes/internal-chief-team.ts"; import { createInternalModelRoutes } from "./routes/internal-models.ts"; import { createOwnThreads } from "./host/own-threads.ts"; import { burstDefaultModel, burstProposalRefusal, createBurstHost } from "./host/burst-host.ts"; import { expandBurstTurnText } from "./burst/command.ts"; import { createBurstProposalRoutes, createBurstRoutes } from "./routes/burst.ts";
@@ -12194,7 +12194,7 @@ ROUTES.push(createChannelRoutes({
   rejectDeletedThreadSkillStages,
 }));
 const taskRoutes = createTaskRoutes({
-  store, threadRead: teamMessages.seen,
+  store, threadRead: teamMessages.seen, secondVisibleThreadRefusal: process.env.OMB_PERSONAL_BUILD === "1" ? (botId) => openVisibleThreads(store.tasks(botId)).length > 0 ? SINGLE_VISIBLE_THREAD_REFUSAL : undefined : undefined,
   cloudHome: Boolean(CLOUD_HOME),
   desktopManaged: DESKTOP_MANAGED,
   hostedWorkspace: HOSTED_WORKSPACE,
@@ -12480,8 +12480,7 @@ if (process.platform !== "win32") { nativeConnect = new NativeConnect(join(DATA_
 if (process.platform !== "win32") yourComputerSettings = new YourComputerSettings(join(DATA_DIR, "private"));
 ROUTES.push(yourComputerSettingsRoute(yourComputerSettings));
 const { personalPrivacy, personalPrivacyRoute } = createPersonalPrivacyRoutes(DATA_DIR, id => Boolean(store.botByThread(id) || store.groupByThread(id)), id => routines?.runForThread(id) ?? null);
-if (process.env.OMB_PERSONAL_BUILD === "1") {
-  nativeOmp = new NativeOmpService({ dir: join(DATA_DIR, "private"), store,
+if (process.env.OMB_PERSONAL_BUILD === "1") { archiveExtraVisibleThreads(store, botMainThread); nativeOmp = new NativeOmpService({ dir: join(DATA_DIR, "private"), store,
     generate: (...args) => generateIndependentCodexText(registry, ...args), formatter: directReplyFormatter(registry), settled: drainQueuedSends });
   ROUTES.push(nativeOmp.route);
   nativeOmp.start();
@@ -13815,7 +13814,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const message = coordinateResultMessage(reply, answeredOnly);
         return { status: sent ? 200 : 409, body: { receipts, ...(sent ? { message: lead ? `${lead} ${message}` : message } : { error: refused.join("; "), ...(refusalsOnlyInstructions(refused, receipts) ? { instructionOnly: true } : {}) }),
           ...(EXTERNAL && sent ? { rootId: generation } : {}) } };
-      }, coordinateBots = (call: CoordinateBotsCall) => botLink.link.coordinate(call, { sender: internalSender, address: { groupId: store.groupByThread(internalCapability.threadId)?.id, threadId: internalCapability.threadId, botId: internalSender.id }, generation: internalCapability.generation, parentId: internalCapability.roomHandoffId, external: EXTERNAL, handed: delegatedThisTurn, problem: linkSourceProblem(internalSender.id, internalCapability.threadId) }, coordinateHere);
+      }, coordinateBots = (call: CoordinateBotsCall) => botLink.link.coordinate(call, { sender: internalSender, address: { groupId: store.groupByThread(internalCapability.threadId)?.id, threadId: internalCapability.threadId, botId: internalSender.id }, generation: internalCapability.generation, parentId: internalCapability.roomHandoffId, external: EXTERNAL, handed: delegatedThisTurn, problem: linkSourceProblem(internalSender.id, internalCapability.threadId) }, coordinateHere); if (method === "POST" && path === "/api/internal/sub-threads") { await subThreadsRoute({ store, sender: internalSender, fromThreadId: internalCapability.threadId, owner: connectorThread(internalSender.id, internalCapability.threadId), capability: internalCapability, maxOpenedThreads: MAX_THREADS_OPENED_PER_TURN, checkedModelSelection, ownThreads, modelName, coordinate: coordinateBots, startOrQueueOpenedThread, isUnattended, origin: withPerson(turnOrigin(internalCapability), actingPeople.requester(internalCapability.threadId, internalCapability.generation)), busy: (botId, threadId) => threadBusy(botId, threadId) || queuedThreadPosition(botId, threadId) !== null || coordinator.activeDirect(threadId), startedFor: (threadId) => threadStarters.set(threadId, (CLOUD_TEAM ? teamConnections.handOnFor(internalCapability.threadId, internalCapability.generation) : null) ?? openerFrom(internalCapability.threadId)), limit: () => maxConcurrentBotThreads(cfg, botThreadsHost(cloudPlanTier.starter())), readBody: readInternalBody, json, res }); return; }
       if (method === "GET" && path === "/api/internal/assignment-status") {
         const id = url.searchParams.get("id")?.trim() ?? "";
         const fromThreadId = internalCapability.threadId;
@@ -14071,7 +14070,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const sourceTitle = owner.group ? owner.group.name : (store.taskByThread(from.id, fromThreadId)?.title ?? "");
         const picked = body.modelSelection === undefined ? null : checkedModelSelection(body.modelSelection, undefined, true); const refused = !picked ? null : target.id !== from.id ? "model_selection is only for threads on yourself" : !picked.ok ? picked.error : ownThreads.refusal(picked.selection, from); if (refused) return json(res, 400, { error: refused });
-        if (target.id === from.id) { const selfRefused = selfThreadRefusal({ handoff: Boolean(internalCapability.roomHandoffId), requestLine: store.activePath(fromThreadId).findLast((line) => line.role === "user" && line.kind === "text") }); if (selfRefused) return json(res, 409, { error: selfRefused });
+        if (target.id === from.id) { const selfRefused = selfThreadRefusal({ handoff: Boolean(internalCapability.roomHandoffId), requestLine: store.activePath(fromThreadId).findLast((line) => line.role === "user" && line.kind === "text") }) ?? (process.env.OMB_PERSONAL_BUILD === "1" ? singleVisibleSelfThreadRefusal(store.tasks(from.id)) : undefined); if (selfRefused) return json(res, 409, { error: selfRefused });
           const inherited = picked?.ok ? { modelSelection: picked.selection, approvalMode: undefined } : ownThreads.inherited(from.id, fromThreadId);
           if (body.reportBack === true) { if (owner.group) return json(res, 400, { error: "report_back works only from your own conversation, not a room. Leave it out; the thread's result then stays in that thread." });
             const result = await coordinateBots({ botIds: [from.id], message, rework: false, thread: "new", reply: "resume", consult: false, title, projectId, ownThread: inherited }), receipt = (result.body.receipts as PeerDeliveryReceipt[] | undefined)?.[0];
