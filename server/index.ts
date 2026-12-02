@@ -610,7 +610,7 @@ import { createInternalAppSettingsRoutes, createWindowPrefs } from "./routes/app
 import { createAppSettings } from "./app-settings/host.ts"; import { createPictureFiles } from "./app-settings/picture-file.ts";
 import { routeBackedRegistry } from "./app-settings/registry.ts";
 import { createTrustAnswers } from "./host/trust-answers.ts";
-import { createInternalThreadRoutes } from "./routes/internal-threads.ts"; import { subThreadsRoute } from "./sub-threads.ts"; import { archiveExtraVisibleThreads, openVisibleThreads, SINGLE_VISIBLE_THREAD_REFUSAL, singleVisibleSelfThreadRefusal } from "./visible-thread-cap.ts";
+import { createInternalThreadRoutes } from "./routes/internal-threads.ts"; import { subThreadsRoute } from "./sub-threads.ts"; import { archiveExtraVisibleThreads, markSubThreadTitles, openVisibleThreads, SINGLE_VISIBLE_THREAD_REFUSAL, singleVisibleSelfThreadRefusal } from "./visible-thread-cap.ts";
 import { createBrowserEvidenceRoutes } from "./routes/browser-evidence.ts";
 import { createSignInCardRoutes } from "./routes/sign-in-cards.ts";
 import { createInternalChiefTeamRoutes } from "./routes/internal-chief-team.ts"; import { createInternalModelRoutes } from "./routes/internal-models.ts"; import { createOwnThreads } from "./host/own-threads.ts"; import { burstDefaultModel, burstProposalRefusal, createBurstHost } from "./host/burst-host.ts"; import { expandBurstTurnText } from "./burst/command.ts"; import { createBurstProposalRoutes, createBurstRoutes } from "./routes/burst.ts";
@@ -12480,7 +12480,7 @@ if (process.platform !== "win32") { nativeConnect = new NativeConnect(join(DATA_
 if (process.platform !== "win32") yourComputerSettings = new YourComputerSettings(join(DATA_DIR, "private"));
 ROUTES.push(yourComputerSettingsRoute(yourComputerSettings));
 const { personalPrivacy, personalPrivacyRoute } = createPersonalPrivacyRoutes(DATA_DIR, id => Boolean(store.botByThread(id) || store.groupByThread(id)), id => routines?.runForThread(id) ?? null);
-if (process.env.OMB_PERSONAL_BUILD === "1") { archiveExtraVisibleThreads(store, botMainThread); nativeOmp = new NativeOmpService({ dir: join(DATA_DIR, "private"), store,
+if (process.env.OMB_PERSONAL_BUILD === "1") { archiveExtraVisibleThreads(store, botMainThread); markSubThreadTitles(store); nativeOmp = new NativeOmpService({ dir: join(DATA_DIR, "private"), store,
     generate: (...args) => generateIndependentCodexText(registry, ...args), formatter: directReplyFormatter(registry), settled: drainQueuedSends });
   ROUTES.push(nativeOmp.route);
   nativeOmp.start();

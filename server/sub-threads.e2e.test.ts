@@ -65,14 +65,14 @@ it("gives a bot three hidden sub-threads of its own and never shows them to the 
     expect(said(opened, "sub_threads", 3)).toContain("the limit");
     expect(said(opened, "sub_threads", 4)).toContain('model instance "nope" is unavailable');
     const list = JSON.parse(said(opened, "sub_threads", 5)) as { threads: Array<{ threadId: string; title: string; model: string }> };
-    expect(list.threads.map((thread) => thread.title).sort()).toEqual(["Draft A", "Draft B", "Draft C"]);
-    expect(list.threads.find((thread) => thread.title === "Draft B")!.model).toMatch(/codex/i);
-    const draftA = list.threads.find((thread) => thread.title === "Draft A")!.threadId;
+    expect(list.threads.map((thread) => thread.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C"]);
+    expect(list.threads.find((thread) => thread.title === "[sub] Draft B")!.model).toMatch(/codex/i);
+    const draftA = list.threads.find((thread) => thread.title === "[sub] Draft A")!.threadId;
 
     // The person's conversation list keeps exactly the main chat: sub-threads are background work, marked as the bot's own.
     const tasks = await personTasks(scout.id);
     expect(tasks.filter((task: any) => !task.background && task.archivedAt === undefined)).toHaveLength(1);
-    expect(tasks.filter((task: any) => task.subThread === true).map((task: any) => task.title).sort()).toEqual(["Draft A", "Draft B", "Draft C"]);
+    expect(tasks.filter((task: any) => task.subThread === true).map((task: any) => task.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C"]);
 
     await expect.poll(async () => (await personTasks(scout.id)).filter((task: any) => task.subThread === true).every((task: any) => !task.busy)
       , { timeout: 20_000 }).toBe(true);

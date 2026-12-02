@@ -31,6 +31,17 @@ export function archiveExtraVisibleThreads(store: Pick<Store, "bots" | "patchTas
   return archived;
 }
 
+/** Sub-threads carry a [sub] marker at the start of their title wherever a title is shown. */
+export function markSubThreadTitles(store: Pick<Store, "bots" | "patchTask">): number {
+  let marked = 0;
+  for (const bot of store.bots) {
+    for (const task of bot.tasks ?? []) {
+      if (task.subThread === true && !task.title?.startsWith("[sub]") && store.patchTask(bot.id, task.threadId, { title: `[sub] ${task.title ?? ""}`.trim() })) marked++;
+    }
+  }
+  return marked;
+}
+
 /** The person tried to start another visible conversation on a bot that already keeps one. */
 export const SINGLE_VISIBLE_THREAD_REFUSAL = "This bot keeps a single visible conversation. Archive that conversation first, then a new one can start.";
 

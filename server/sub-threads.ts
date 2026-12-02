@@ -90,13 +90,13 @@ export async function subThreadsRoute(deps: SubThreadsRouteDeps): Promise<void> 
     deps.capability.openedThreads += 1;
     if (body.report_back === true) {
       if (deps.owner.group) return json(res, 400, { error: "report_back works only from your own conversation, not a room. Leave it out; the sub-thread's result then stays in that thread." });
-      const result = await deps.coordinate({ botIds: [from.id], message, rework: false, thread: task.threadId, reply: "resume", consult: false, title, ownThread: inherited });
+      const result = await deps.coordinate({ botIds: [from.id], message, rework: false, thread: task.threadId, reply: "resume", consult: false, title: task.title, ownThread: inherited });
       const receipt = result.body.receipts?.[0];
       return json(res, result.status === 200 ? 201 : result.status, {
         ...result.body,
         self: true,
         reportBack: true,
-        title,
+        title: task.title,
         botId: from.id,
         botName: from.name,
         threadId: receipt?.threadId,

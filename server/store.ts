@@ -2157,7 +2157,8 @@ export class Store {
   }
 
   createSubThread(botId: string, title?: string, modelSelection?: ModelSelection, approvalMode?: "ask" | "full", fromThreadId?: string): TaskRecord | null {
-    const bot = this.own(botId); const task = bot && this.createTask(botId, title, false, undefined, { botId, name: bot.name, at: Date.now(), ...(fromThreadId ? { threadId: fromThreadId } : {}) }, approvalMode, modelSelection, undefined, undefined, true); return task ? (this.patchTask(botId, task.threadId, { subThread: true }) ?? task) : null;
+    const marked = title?.trim() ? `[sub] ${title.trim()}` : title;
+    const bot = this.own(botId); const task = bot && this.createTask(botId, marked, false, undefined, { botId, name: bot.name, at: Date.now(), ...(fromThreadId ? { threadId: fromThreadId } : {}) }, approvalMode, modelSelection, undefined, undefined, true); return task ? (this.patchTask(botId, task.threadId, { subThread: true }) ?? task) : null;
   }
 
   forkTask(botId: string, sourceThreadId: string, messageId: string): TaskRecord | null {

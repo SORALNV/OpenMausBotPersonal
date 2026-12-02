@@ -4,7 +4,7 @@ type Api = (path: string, init?: { method?: string; body?: string }) => Promise<
 
 const subThreadCreateText = (r: { [key: string]: unknown }, title: string, reportBack: boolean): { text: string; isError?: boolean } => {
   const threadId = String(r.threadId ?? "");
-  const threadTitle = String(r.title ?? title);
+  const threadTitle = String(r.title ?? title).replace(/^\[sub\] /u, "") || title;
   const opened = `Opened sub-thread #${threadTitle} on yourself [thread id: ${threadId}]. The person never sees it.`;
   if (reportBack) {
     return { text: `${opened} It starts when this turn ends, and its result comes back to this conversation and resumes you automatically (assignment id: ${String(r.requestId ?? "unknown")}). Finish your turn; do not check or wait for it in this turn.` };
@@ -49,7 +49,7 @@ export async function callSubThreadsTool(args: Record<string, unknown>, api: Api
     if (!target) return { text: 'sub_threads delete needs the thread_id from sub_threads list.', isError: true };
     body.thread_id = target;
     const r = await api("/api/internal/sub-threads", { method: "POST", body: JSON.stringify(body) });
-    return { text: `Deleted sub-thread #${String(r.title ?? "")} [thread id: ${String(r.threadId ?? target)}]. Its slot is free again.` };
+    return { text: `Deleted sub-thread #${String(r.title ?? "").replace(/^\[sub\] /u, "")} [thread id: ${String(r.threadId ?? target)}]. Its slot is free again.` };
   }
   if (action === "list") {
     return { text: JSON.stringify(await api("/api/internal/sub-threads", { method: "POST", body: JSON.stringify(body) })) };
