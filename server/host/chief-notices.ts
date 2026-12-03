@@ -13,7 +13,7 @@ import { redactSecretsInText } from "../redact.ts";
 import { serverLine } from "../server-lines.ts";
 import { retriesTeammateThread, type RoutineFailureFacts } from "../routine-recovery.ts";
 import { queueSteeredMessage } from "../steer-queue.ts";
-import type { BotRecord, Message, Store } from "../store.ts";
+import type { BotRecord, Message, Store, TaskRecord } from "../store.ts";
 
 type PeerAsk = NonNullable<Message["peerAsk"]>;
 
@@ -70,6 +70,9 @@ export const MEMORY_RETRY_TEXT = "[OpenMausBot started this again by itself, onc
 
 export const SERVER_MEMORY_RETRY_TEXT = "[OpenMausBot started this again by itself, once: the last run was stopped to free memory on this server. "
   + "Continue the request above from where it stopped and finish it. If the same problem comes back, say exactly what is blocking and stop.]";
+
+/** How a sub-thread's own restart opens: the bot's worker, not a teammate's thread, so no Chief is named. */
+export const SUB_THREAD_RETRY_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's run stopped before it finished. `;
 
 /** A run the server had no room to start is the server's shortage: it starts again by itself, and no AI is asked about it. */
 export const ROOM_RETRY_TEXT = "[OpenMausBot started this again by itself, once: the last run could not start because this server had no room for another program. "
@@ -130,6 +133,43 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
       : `${RETRY_LEAD}${chief}, your Chief of Staff, after this thread's last run stopped.${input.note ? ` Note from ${chief}: ${quoteInNote(input.note, 300)}` : ""}`;
     await deps.startTurn(input.bot.id, `${lead} Continue the request above from where it stopped and finish it. If the same problem comes back, say exactly what is blocking and stop.]`,
       { threadId: input.threadId, unattended: input.unattended, peerAsk: { botId: input.chief.id, name: input.chief.name, ...(input.unattended ? { unattended: true } : {}) } });
+  }
+
+  /** A bot's own sub-thread: OpenMausBot restarts its failed run once, then leaves one line in the thread that opened it.
+   * No Chief and no person notification: a hidden worker is the bot's own to manage, and either would cost an AI turn
+   * where the opener's next turn reads the line for free. */
+  function notifySubThreadOwner(bot: BotRecord, task: TaskRecord, failure: string, retried: boolean): void {
+    const opener = task.openedBy?.threadId;
+    if (!opener || opener === task.threadId || !store.taskByThread(bot.id, opener)) return;
+    const detail = redactSecretsInText(failure);
+    const line = `Sub-thread "${task.title ?? "untitled"}" ${retried ? "stopped again after its automatic restart" : "stopped without finishing"}: ${detail}. Read what it did with session_read, then start it again with sub_threads if it should finish.`;
+    store.appendMessage(opener, {
+      role: "bot",
+      kind: "activity",
+      tool: { name: line.length > 300 ? `${line.slice(0, 297)}...` : line, ok: false },
+      threadRef: { botId: bot.id, threadId: task.threadId, title: task.title ?? task.threadId },
+    });
+  }
+
+  function subThreadFailure(input: { kind: IncidentKind; bot: BotRecord; threadId: string; detail: string; failure?: string; facts?: RoutineFailureFacts }, task: TaskRecord): void {
+    const count = incidentLedger.note(input.threadId);
+    if (count.muted) return;
+    const answered = store.activePath(input.threadId).findLast((line) => line.role === "user")?.text ?? "";
+    const failure = input.failure ?? input.detail;
+    const retried = answered.startsWith(SUB_THREAD_RETRY_LEAD);
+    if (!retried && count.mayRetry && (input.kind === "stalled" || (input.kind === "failed" && retriesTeammateThread(failure, input.facts)))) {
+      const failedAt = Date.now();
+      schedule(() => {
+        if (!store.bot(input.bot.id) || !store.taskByThread(input.bot.id, input.threadId)) return;
+        if (deps.threadBusy(input.bot.id, input.threadId) || deps.threadQueued?.(input.bot.id, input.threadId)) return notifySubThreadOwner(input.bot, task, failure, false);
+        if (store.activePath(input.threadId).some((line) => line.role === "user" && line.at > failedAt)) return notifySubThreadOwner(input.bot, task, failure, false);
+        void deps.startTurn(input.bot.id, `${SUB_THREAD_RETRY_LEAD}Continue the request above from where it stopped and finish it with a clear result. If the same problem comes back, stop and say exactly what is blocking.]`,
+          { threadId: input.threadId, unattended: true, peerAsk: { botId: input.bot.id, name: input.bot.name, unattended: true } })
+          .catch(() => notifySubThreadOwner(input.bot, task, failure, false));
+      });
+      return;
+    }
+    notifySubThreadOwner(input.bot, task, failure, retried);
   }
 
   /** A notice about this thread may go to `chief`: its asks are the Chief's person's, never another person's private chat. */
@@ -235,6 +275,7 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
     const { bot, threadId } = input;
     if (deps.quietThread?.(bot.id, threadId)) return;
     const task = store.taskByThread(bot.id, threadId);
+    if (task?.subThread === true) return subThreadFailure(input, task);
     if (deps.assignerOf(threadId)) return;
     const group = store.groupByThread(threadId);
     const incident: Incident = {
