@@ -13,12 +13,13 @@ import { redactSecretsInText } from "../redact.ts";
 import { serverLine } from "../server-lines.ts";
 import { retriesTeammateThread, type RoutineFailureFacts } from "../routine-recovery.ts";
 import { queueSteeredMessage } from "../steer-queue.ts";
+import { SUB_THREAD_MODELS } from "../sub-threads.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "../store.ts";
 
 type PeerAsk = NonNullable<Message["peerAsk"]>;
 
 export interface ChiefNoticeDeps {
-  store: Pick<Store, "bots" | "bot" | "tasks" | "taskByThread" | "groupByThread" | "createTask" | "appendMessage" | "messagesFor" | "activePath"> & Partial<Pick<Store, "patchMessage">>;
+  store: Pick<Store, "bots" | "bot" | "tasks" | "taskByThread" | "groupByThread" | "createTask" | "appendMessage" | "messagesFor" | "activePath"> & Partial<Pick<Store, "patchMessage" | "patchTask">>;
   assignerOf(threadId: string): unknown;
   notify(notification: Notification | null): void;
   threadBusy(botId: string, threadId: string): boolean;
@@ -73,6 +74,9 @@ export const SERVER_MEMORY_RETRY_TEXT = "[OpenMausBot started this again by itse
 
 /** How a sub-thread's own restart opens: the bot's worker, not a teammate's thread, so no Chief is named. */
 export const SUB_THREAD_RETRY_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's run stopped before it finished. `;
+
+/** The second restart, when the default worker already had its one: the sub-thread now runs on the strong worker. */
+export const SUB_THREAD_ESCALATION_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's default worker stopped twice, so it now runs on Codex's gpt-6.2-sol at effort max. `;
 
 /** A run the server had no room to start is the server's shortage: it starts again by itself, and no AI is asked about it. */
 export const ROOM_RETRY_TEXT = "[OpenMausBot started this again by itself, once: the last run could not start because this server had no room for another program. "
@@ -156,20 +160,22 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
     if (count.muted) return;
     const answered = store.activePath(input.threadId).findLast((line) => line.role === "user")?.text ?? "";
     const failure = input.failure ?? input.detail;
-    const retried = answered.startsWith(SUB_THREAD_RETRY_LEAD);
-    if (!retried && count.mayRetry && (input.kind === "stalled" || (input.kind === "failed" && retriesTeammateThread(failure, input.facts)))) {
-      const failedAt = Date.now();
-      schedule(() => {
-        if (!store.bot(input.bot.id) || !store.taskByThread(input.bot.id, input.threadId)) return;
-        if (deps.threadBusy(input.bot.id, input.threadId) || deps.threadQueued?.(input.bot.id, input.threadId)) return notifySubThreadOwner(input.bot, task, failure, false);
-        if (store.activePath(input.threadId).some((line) => line.role === "user" && line.at > failedAt)) return notifySubThreadOwner(input.bot, task, failure, false);
-        void deps.startTurn(input.bot.id, `${SUB_THREAD_RETRY_LEAD}Continue the request above from where it stopped and finish it with a clear result. If the same problem comes back, stop and say exactly what is blocking.]`,
-          { threadId: input.threadId, unattended: true, peerAsk: { botId: input.bot.id, name: input.bot.name, unattended: true } })
-          .catch(() => notifySubThreadOwner(input.bot, task, failure, false));
-      });
-      return;
-    }
-    notifySubThreadOwner(input.bot, task, failure, retried);
+    const escalated = answered.startsWith(SUB_THREAD_ESCALATION_LEAD);
+    const retried = !escalated && answered.startsWith(SUB_THREAD_RETRY_LEAD);
+    const retryable = input.kind === "stalled" || (input.kind === "failed" && retriesTeammateThread(failure, input.facts));
+    const onFallback = task.modelSelection?.instanceId === SUB_THREAD_MODELS.fallback.instanceId && task.modelSelection?.model === SUB_THREAD_MODELS.fallback.model;
+    if (escalated || !count.mayRetry || !retryable || (retried && onFallback)) return notifySubThreadOwner(input.bot, task, failure, escalated || retried);
+    const lead = retried ? SUB_THREAD_ESCALATION_LEAD : SUB_THREAD_RETRY_LEAD;
+    if (retried) store.patchTask?.(input.bot.id, input.threadId, { modelSelection: { ...SUB_THREAD_MODELS.fallback } });
+    const failedAt = Date.now();
+    schedule(() => {
+      if (!store.bot(input.bot.id) || !store.taskByThread(input.bot.id, input.threadId)) return;
+      if (deps.threadBusy(input.bot.id, input.threadId) || deps.threadQueued?.(input.bot.id, input.threadId)) return notifySubThreadOwner(input.bot, task, failure, false);
+      if (store.activePath(input.threadId).some((line) => line.role === "user" && line.at > failedAt)) return notifySubThreadOwner(input.bot, task, failure, false);
+      void deps.startTurn(input.bot.id, `${lead}Continue the request above from where it stopped and finish it with a clear result. If the same problem comes back, stop and say exactly what is blocking.]`,
+        { threadId: input.threadId, unattended: true, peerAsk: { botId: input.bot.id, name: input.bot.name, unattended: true } })
+        .catch(() => notifySubThreadOwner(input.bot, task, failure, false));
+    });
   }
 
   /** A notice about this thread may go to `chief`: its asks are the Chief's person's, never another person's private chat. */

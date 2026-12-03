@@ -186,7 +186,7 @@ import {
   vpsSshAlias,
   DATA_DIR, EVENTS_DIR,
   onConfigSaved,
-  CLAUDE_API_INSTANCE,
+  CLAUDE_API_INSTANCE, OPENROUTER_API_INSTANCE,
   openCodeProviderKeys,
 } from "./config.ts";
 import { serveStatic } from "./static-files.ts";
@@ -791,7 +791,7 @@ let companionMutationToken: string | undefined = DESKTOP_MANAGED ? "" : undefine
 const FALLBACK_PUBLIC_URL = process.env.OMB_PUBLIC_URL?.trim().replace(/\/+$/, "") || null; const tailnetShare = createTailnetShare({ port: PORT, handle: (req, res) => handleRequest(req, res), attach: (listener, handle) => upgrades.attach(listener, handle), log: (line) => console.log(line) });
 const cfg = loadConfig();
 const hostedModels = hostedModelPolicy(DATA_DIR);
-const providerConfigs = () => hostedModels ? hostedModels.configs() : instanceConfigs(cfg);
+const providerConfigs = () => { const configs = hostedModels ? hostedModels.configs() : instanceConfigs(cfg); return process.env.OMB_PERSONAL_BUILD === "1" ? Object.fromEntries(Object.entries(configs).filter(([id]) => id !== OPENROUTER_API_INSTANCE)) : configs; }; // the Personal build ships without OpenRouter, whatever key is saved
 const decorateHostedProvider = hostedModels ? (instance: ProviderInstance) => hostedModels.decorate(instance) : undefined;
 if (hostedModels) {
   const selection = hostedModels.select(cfg.defaultModelSelection);

@@ -48,16 +48,15 @@ it("gives a bot four hidden sub-threads of its own and never shows them to the p
     const listed = JSON.parse(said(models, "list_models")) as { engines: Array<{ instanceId: string; models: Array<string | { id: string }> }> };
     const codex = listed.engines.find((engine) => engine.instanceId === "codex");
     expect(codex).toBeTruthy();
-    const first = codex!.models[0]!;
-    const codexModel = typeof first === "string" ? first : first.id;
 
-    const opened = await turn("Open four hidden working threads, one on the other engine.", [
+    const opened = await turn("Open four hidden working threads, one on the strong worker.", [
       { tool: "sub_threads", arguments: { action: "create", title: "Draft A", message: "Draft the intro." } },
-      { tool: "sub_threads", arguments: { action: "create", title: "Draft B", message: "Draft the outro.", model_selection: { instanceId: "codex", model: codexModel } } },
+      { tool: "sub_threads", arguments: { action: "create", title: "Draft B", message: "Draft the outro.", model_selection: { instanceId: "codex", model: "gpt-6.2-sol" } } },
       { tool: "sub_threads", arguments: { action: "create", title: "Draft C", message: "Draft the middle." } },
       { tool: "sub_threads", arguments: { action: "create", title: "Draft D", message: "Draft the end." } },
       { tool: "sub_threads", arguments: { action: "create", title: "Draft E", message: "One too many." }, expectError: true },
       { tool: "sub_threads", arguments: { action: "create", title: "No engine", message: "Bad model.", model_selection: { instanceId: "nope", model: "x" } }, expectError: true },
+      { tool: "sub_threads", arguments: { action: "create", title: "Wrong model", message: "Not a worker.", model_selection: { instanceId: "codex", model: "gpt-fake-default" } }, expectError: true },
       { tool: "sub_threads", arguments: { action: "list" } },
     ]);
     expect(said(opened, "sub_threads", 0)).toContain("Opened sub-thread #Draft A on yourself");
@@ -66,9 +65,10 @@ it("gives a bot four hidden sub-threads of its own and never shows them to the p
     expect(said(opened, "sub_threads", 3)).toContain("Opened sub-thread #Draft D on yourself");
     expect(said(opened, "sub_threads", 4)).toContain("the limit");
     expect(said(opened, "sub_threads", 5)).toContain('model instance "nope" is unavailable');
-    const list = JSON.parse(said(opened, "sub_threads", 6)) as { threads: Array<{ threadId: string; title: string; model: string }> };
+    expect(said(opened, "sub_threads", 6)).toContain("one of two workers");
+    const list = JSON.parse(said(opened, "sub_threads", 7)) as { threads: Array<{ threadId: string; title: string; model: string }> };
     expect(list.threads.map((thread) => thread.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C", "[sub] Draft D"]);
-    expect(list.threads.find((thread) => thread.title === "[sub] Draft B")!.model).toMatch(/codex/i);
+    expect(list.threads.find((thread) => thread.title === "[sub] Draft B")!.model).toMatch(/GPT-6\.2 Sol/i);
     const draftA = list.threads.find((thread) => thread.title === "[sub] Draft A")!.threadId;
 
     // The person's conversation list keeps exactly the main chat: sub-threads are background work, marked as the bot's own.

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_SUB_THREAD_MODEL, MAX_SUB_THREADS, subThreadsRoute } from "./sub-threads.ts";
-import type { TaskRecord } from "./store.ts";
+import { MAX_SUB_THREADS, SUB_THREAD_MODELS, subThreadsRoute } from "./sub-threads.ts";
 
 interface Body {
   action: string;
@@ -11,14 +10,14 @@ interface Body {
   report_back?: boolean;
 }
 
-function fixture(over: { available?: boolean } = {}) {
+function fixture(over: { reject?: (selection: { instanceId: string; model: string }) => string | null } = {}) {
   const bots = [{ id: "ada", name: "Ada", threadId: "ada-main", tasks: [] as Array<Record<string, unknown>> }];
   const asked: unknown[] = [];
   let created: { title?: string; modelSelection?: unknown } | null = null;
   const responses: Array<{ status: number; body: Record<string, unknown> }> = [];
   const res = { writeHead: () => res, end: () => res } as never;
   const deps = {
-    store: { bots, bot: () => bots[0], tasks: () => bots[0]!.tasks, createSubThread: (_id: string, title?: string, modelSelection?: unknown) => { created = { title, modelSelection }; const task = { threadId: "sub-1", title, modelSelection } as unknown as Record<string, unknown>; bots[0]!.tasks.push(task); return task as unknown as TaskRecord; }, patchTask: () => true, taskByThread: () => undefined },
+    store: { bots, bot: () => bots[0], tasks: () => bots[0]!.tasks, createSubThread: (_id: string, title?: string, modelSelection?: unknown) => { created = { title, modelSelection }; const task = { threadId: "sub-1", title, modelSelection } as unknown as Record<string, unknown>; bots[0]!.tasks.push(task); return task as never; }, patchTask: () => true, taskByThread: () => undefined },
     sender: { id: "ada", name: "Ada" },
     fromThreadId: "ada-main",
     owner: { group: null },
@@ -27,9 +26,10 @@ function fixture(over: { available?: boolean } = {}) {
     checkedModelSelection: (raw: unknown) => {
       asked.push(raw);
       const pick = raw as { instanceId: string; model: string };
-      return over.available === false ? { ok: false as const, error: `model instance "${pick?.instanceId}" is unavailable` } : { ok: true as const, selection: pick };
+      const refused = over.reject?.(pick);
+      return refused ? { ok: false as const, error: refused } : { ok: true as const, selection: pick };
     },
-    ownThreads: { refusal: () => undefined, inherited: () => ({ modelSelection: { instanceId: "claude", model: "claude-sonnet-5" }, approvalMode: undefined }) },
+    ownThreads: { refusal: () => null },
     modelName: () => "m",
     coordinate: async () => ({ status: 200, body: { receipts: [{ threadId: "sub-1", requestId: "r1" }] } }),
     startOrQueueOpenedThread: async () => ({ state: "running" }),
@@ -50,27 +50,41 @@ function fixture(over: { available?: boolean } = {}) {
   return { call, deps, asked, created: () => created, responses };
 }
 
-describe("the sub-threads create default model", () => {
-  it("runs a create without model_selection on the cheap worker default", async () => {
+describe("the sub-threads create model policy", () => {
+  it("runs a create without model_selection on the cheap default worker", async () => {
     const f = fixture();
     const r = await f.call({ action: "create", title: "T", message: "Do the work." });
     expect(r.status).toBe(201);
-    expect(f.asked).toEqual([DEFAULT_SUB_THREAD_MODEL]);
-    expect(f.created()!.modelSelection).toEqual(DEFAULT_SUB_THREAD_MODEL);
+    expect(f.asked).toEqual([SUB_THREAD_MODELS.default]);
+    expect(f.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.default);
   });
 
-  it("falls back to the conversation's model when the worker default is unavailable, without an error", async () => {
-    const f = fixture({ available: false });
+  it("falls back to the strong worker when the default is unavailable, without an error", async () => {
+    const f = fixture({ reject: (sel) => sel.model === SUB_THREAD_MODELS.default.model ? "mistral credit exhausted" : null });
     const r = await f.call({ action: "create", title: "T", message: "Do the work." });
     expect(r.status).toBe(201);
-    expect(f.created()!.modelSelection).toEqual({ instanceId: "claude", model: "claude-sonnet-5" });
+    expect(f.asked).toEqual([SUB_THREAD_MODELS.default, SUB_THREAD_MODELS.fallback]);
+    expect(f.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.fallback);
   });
 
-  it("keeps an explicit model_selection's error an error", async () => {
-    const f = fixture({ available: false });
-    const r = await f.call({ action: "create", title: "T", message: "Do the work.", model_selection: { instanceId: "codex", model: "x" } });
+  it("refuses the create outright when both workers are unavailable", async () => {
+    const f = fixture({ reject: () => "no engines today" });
+    const r = await f.call({ action: "create", title: "T", message: "Do the work." });
     expect(r.status).toBe(400);
-    expect(String(r.body.error)).toContain("unavailable");
+    expect(String(r.body.error)).toContain("no engines today");
+  });
+
+  it("accepts an explicit strong-worker pick and refuses every other model by name", async () => {
+    const strong = fixture();
+    const ok = await strong.call({ action: "create", title: "T", message: "Do the work.", model_selection: SUB_THREAD_MODELS.fallback });
+    expect(ok.status).toBe(201);
+    expect(strong.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.fallback);
+
+    const f = fixture();
+    const r = await f.call({ action: "create", title: "T", message: "Do the work.", model_selection: { instanceId: "antigravity", model: "gemini-4-hydrogen" } });
+    expect(r.status).toBe(400);
+    expect(String(r.body.error)).toContain("one of two workers");
+    expect(f.created()).toBeNull();
   });
 
   it("keeps the four-slot limit", () => {

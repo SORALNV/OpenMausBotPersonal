@@ -18,9 +18,19 @@ import type { RouteContext } from "./routes/table.ts";
 
 export const MAX_SUB_THREADS = 4;
 
-/** A worker a sub-thread runs on when its create names no model: a cheap generalist for tool and code work. When the
- * instance is unavailable the create falls back to the conversation's own model. */
-export const DEFAULT_SUB_THREAD_MODEL = { instanceId: "mistral", model: "zai-glm-5-3-flash" } as const;
+/** The only workers a sub-thread may run on: a cheap generalist by default, and the subscription strong worker a
+ * create falls back to when the default is unavailable — and the model a run that keeps dying escalates to
+ * (chief-notices). Nothing else may be named. */
+export const SUB_THREAD_MODELS = {
+  default: { instanceId: "mistral", model: "zai-glm-5-3-flash" },
+  fallback: { instanceId: "codex", model: "gpt-6.2-sol", effort: "max" },
+} as const;
+
+const allowedSubThreadModel = (selection: ModelSelection): boolean =>
+  (selection.instanceId === SUB_THREAD_MODELS.default.instanceId && selection.model === SUB_THREAD_MODELS.default.model)
+  || (selection.instanceId === SUB_THREAD_MODELS.fallback.instanceId && selection.model === SUB_THREAD_MODELS.fallback.model);
+
+const SUB_THREAD_MODEL_REFUSAL = "sub_threads runs on one of two workers: Mistral's zai-glm-5-3-flash (the default) or Codex's gpt-6.2-sol (effort max for hard jobs). model_selection may not name anything else in this build.";
 
 type CheckedModelSelection =
   | { ok: true; selection: ModelSelection }
@@ -38,7 +48,6 @@ export interface SubThreadsRouteDeps {
   checkedModelSelection(raw: unknown, current?: undefined, requireAvailableModel?: boolean): CheckedModelSelection;
   ownThreads: {
     refusal(selection: ModelSelection, bot: BotRecord): string | null;
-    inherited(botId: string, parentThreadId: string): { modelSelection?: ModelSelection; approvalMode?: "ask" };
   };
   modelName(selection: ModelSelection): string;
   coordinate(call: CoordinateBotsCall): Promise<{ status: number; body: { receipts?: PeerDeliveryReceipt[]; error?: string; [key: string]: unknown } }>;
@@ -82,13 +91,19 @@ export async function subThreadsRoute(deps: SubThreadsRouteDeps): Promise<void> 
       return json(res, 429, { error: `You have already opened ${deps.maxOpenedThreads} threads this turn, which is the limit. Do not retry — finish your turn and tell the person which threads you still wanted to open, so they can open them or ask you again.` });
     }
     const explicit = body.model_selection !== undefined;
-    const picked = deps.checkedModelSelection(explicit ? body.model_selection : DEFAULT_SUB_THREAD_MODEL, undefined, true);
-    const refused = !picked.ok ? (explicit ? picked.error : null) : deps.ownThreads.refusal(picked.selection, from);
-    if (refused) return json(res, 400, { error: refused });
+    const named = deps.checkedModelSelection(explicit ? body.model_selection : SUB_THREAD_MODELS.default, undefined, true);
+    const picked = explicit && named.ok && !allowedSubThreadModel(named.selection)
+      ? { ok: false as const, status: 400, error: SUB_THREAD_MODEL_REFUSAL }
+      : named;
+    const fallback = !explicit && !picked.ok ? deps.checkedModelSelection(SUB_THREAD_MODELS.fallback, undefined, true) : null;
+    const chosen = fallback && fallback.ok ? fallback : picked;
+    if (!chosen.ok) return json(res, 400, { error: chosen.error });
+    const selfRefused = deps.ownThreads.refusal(chosen.selection, from);
+    if (selfRefused) return json(res, 400, { error: selfRefused });
     if (openSubThreads().length >= MAX_SUB_THREADS) {
       return json(res, 400, { error: `You already hold ${MAX_SUB_THREADS} sub-threads, the limit; delete one first with sub_threads action delete.` });
     }
-    const inherited = picked.ok ? { modelSelection: picked.selection, approvalMode: undefined } : deps.ownThreads.inherited(from.id, fromThreadId);
+    const inherited = { modelSelection: chosen.selection, approvalMode: undefined };
     const task = store.createSubThread(from.id, title, inherited.modelSelection, inherited.approvalMode, fromThreadId);
     if (!task) return json(res, 500, { error: "couldn't create that sub-thread" });
     deps.startedFor(task.threadId);

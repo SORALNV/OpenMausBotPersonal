@@ -591,6 +591,7 @@ process.stdin.on("data", (chunk) => {
                   : []),
                 { id: "gpt-fake-default", displayName: "GPT Fake Default", hidden: false, isDefault: !hasAstra,
                   ...(tiers ? { serviceTiers: FAST_TIERS, defaultServiceTier: null } : {}) },
+                { id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", hidden: false, isDefault: false },
                 ...(process.env.FAKE_CODEX_LUNA === "1"
                   ? [{ id: "gpt-6-luna", displayName: "GPT-6 Luna", hidden: false, isDefault: false }]
                   : []),
