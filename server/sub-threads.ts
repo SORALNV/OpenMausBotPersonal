@@ -18,6 +18,10 @@ import type { RouteContext } from "./routes/table.ts";
 
 export const MAX_SUB_THREADS = 4;
 
+/** A worker a sub-thread runs on when its create names no model: a cheap generalist for tool and code work. When the
+ * instance is unavailable the create falls back to the conversation's own model. */
+export const DEFAULT_SUB_THREAD_MODEL = { instanceId: "mistral", model: "zai-glm-5-3-flash" } as const;
+
 type CheckedModelSelection =
   | { ok: true; selection: ModelSelection }
   | { ok: false; status: number; error: string };
@@ -77,13 +81,14 @@ export async function subThreadsRoute(deps: SubThreadsRouteDeps): Promise<void> 
     if (deps.capability.openedThreads >= deps.maxOpenedThreads) {
       return json(res, 429, { error: `You have already opened ${deps.maxOpenedThreads} threads this turn, which is the limit. Do not retry — finish your turn and tell the person which threads you still wanted to open, so they can open them or ask you again.` });
     }
-    const picked = body.model_selection === undefined ? null : deps.checkedModelSelection(body.model_selection, undefined, true);
-    const refused = !picked ? null : !picked.ok ? picked.error : deps.ownThreads.refusal(picked.selection, from);
+    const explicit = body.model_selection !== undefined;
+    const picked = deps.checkedModelSelection(explicit ? body.model_selection : DEFAULT_SUB_THREAD_MODEL, undefined, true);
+    const refused = !picked.ok ? (explicit ? picked.error : null) : deps.ownThreads.refusal(picked.selection, from);
     if (refused) return json(res, 400, { error: refused });
     if (openSubThreads().length >= MAX_SUB_THREADS) {
       return json(res, 400, { error: `You already hold ${MAX_SUB_THREADS} sub-threads, the limit; delete one first with sub_threads action delete.` });
     }
-    const inherited = picked?.ok ? { modelSelection: picked.selection, approvalMode: undefined } : deps.ownThreads.inherited(from.id, fromThreadId);
+    const inherited = picked.ok ? { modelSelection: picked.selection, approvalMode: undefined } : deps.ownThreads.inherited(from.id, fromThreadId);
     const task = store.createSubThread(from.id, title, inherited.modelSelection, inherited.approvalMode, fromThreadId);
     if (!task) return json(res, 500, { error: "couldn't create that sub-thread" });
     deps.startedFor(task.threadId);

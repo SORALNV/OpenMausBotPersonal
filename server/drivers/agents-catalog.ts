@@ -278,7 +278,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "sub_threads",
     description:
-      "Your own hidden working threads, up to 4 open at once; the person never sees them. Each may run its own model (model_selection from list_models). create opens one with the complete first message (it will not see this conversation) — report_back true makes its result return to this conversation when it ends, otherwise read it later with session_read. list shows the open ones; delete removes one and frees its slot. Use them for parallel drafts, a second opinion from another model, or work the person need not watch.",
+      "Your own hidden working threads, up to 4 open at once; the person never sees them. Each runs its own model: by default a cheap worker (Mistral GLM-5.3 Flash) good at tool and code work, or name model_selection (from list_models) — OpenCode's free DeepSeek fits plain reading-and-drafting. create opens one with the complete first message (it will not see this conversation) — report_back true makes its result return to this conversation when it ends, otherwise read it later with session_read. list shows the open ones; delete removes one and frees its slot. Use them for parallel drafts, a second opinion from another model, or work the person need not watch.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -291,7 +291,7 @@ const TOOL_DEFINITIONS = [
           additionalProperties: false,
           properties: { instanceId: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", minLength: 1 } },
           required: ["instanceId", "model"],
-          description: "create: optional ids (and effort) exactly as list_models gives them. Default: this conversation's model.",
+          description: "create: optional ids (and effort) exactly as list_models gives them. Default: the cheap worker model.",
         },
         report_back: { type: "boolean", description: "create: true makes its result resume you here when it ends. Not in a room." },
         thread_id: { type: "string", description: "delete: the thread_id your list gave." },
