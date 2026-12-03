@@ -75,8 +75,11 @@ export const SERVER_MEMORY_RETRY_TEXT = "[OpenMausBot started this again by itse
 /** How a sub-thread's own restart opens: the bot's worker, not a teammate's thread, so no Chief is named. */
 export const SUB_THREAD_RETRY_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's run stopped before it finished. `;
 
-/** The second restart, when the default worker already had its one: the sub-thread now runs on the strong worker. */
-export const SUB_THREAD_ESCALATION_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's default worker stopped twice, so it now runs on Codex's gpt-6.2-sol at effort high. `;
+/** The restart after the worker's own retry failed once: it moves up to the subscription worker. */
+export const SUB_THREAD_LUNA_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's worker stopped twice, so it now runs on Codex's gpt-6-luna at effort max. `;
+
+/** The last automatic restart, on the strong worker; the next stop leaves a line in the opening conversation. */
+export const SUB_THREAD_SOL_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's worker stopped again, so it now runs on Codex's gpt-6.2-sol at effort high. `;
 
 /** A run the server had no room to start is the server's shortage: it starts again by itself, and no AI is asked about it. */
 export const ROOM_RETRY_TEXT = "[OpenMausBot started this again by itself, once: the last run could not start because this server had no room for another program. "
@@ -160,13 +163,17 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
     if (count.muted) return;
     const answered = store.activePath(input.threadId).findLast((line) => line.role === "user")?.text ?? "";
     const failure = input.failure ?? input.detail;
-    const escalated = answered.startsWith(SUB_THREAD_ESCALATION_LEAD);
-    const retried = !escalated && answered.startsWith(SUB_THREAD_RETRY_LEAD);
     const retryable = input.kind === "stalled" || (input.kind === "failed" && retriesTeammateThread(failure, input.facts));
-    const onStrong = task.modelSelection?.instanceId === SUB_THREAD_MODELS.strong.instanceId && task.modelSelection?.model === SUB_THREAD_MODELS.strong.model;
-    if (escalated || !count.mayRetry || !retryable || (retried && onStrong)) return notifySubThreadOwner(input.bot, task, failure, escalated || retried);
-    const lead = retried ? SUB_THREAD_ESCALATION_LEAD : SUB_THREAD_RETRY_LEAD;
-    if (retried) store.patchTask?.(input.bot.id, input.threadId, { modelSelection: { ...SUB_THREAD_MODELS.strong } });
+    if (!retryable) return notifySubThreadOwner(input.bot, task, failure, false);
+    const on = (worker: { instanceId: string; model: string }) => task.modelSelection?.instanceId === worker.instanceId && task.modelSelection?.model === worker.model;
+    const retryLead = answered.startsWith(SUB_THREAD_RETRY_LEAD);
+    const lunaLead = answered.startsWith(SUB_THREAD_LUNA_LEAD);
+    const solLead = answered.startsWith(SUB_THREAD_SOL_LEAD);
+    if (solLead || (retryLead && on(SUB_THREAD_MODELS.strong))) return notifySubThreadOwner(input.bot, task, failure, true);
+    const toSol = lunaLead || (retryLead && on(SUB_THREAD_MODELS.luna));
+    const worker = toSol ? SUB_THREAD_MODELS.strong : retryLead ? SUB_THREAD_MODELS.luna : undefined;
+    const lead = toSol ? SUB_THREAD_SOL_LEAD : worker ? SUB_THREAD_LUNA_LEAD : SUB_THREAD_RETRY_LEAD;
+    if (worker) store.patchTask?.(input.bot.id, input.threadId, { modelSelection: { ...worker } });
     const failedAt = Date.now();
     schedule(() => {
       if (!store.bot(input.bot.id) || !store.taskByThread(input.bot.id, input.threadId)) return;
