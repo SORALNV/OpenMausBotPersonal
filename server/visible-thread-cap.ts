@@ -49,6 +49,6 @@ export const SINGLE_VISIBLE_THREAD_REFUSAL = "This bot keeps a single visible co
  * work belongs in its hidden sub-threads. */
 export function singleVisibleSelfThreadRefusal(tasks: readonly VisibleThread[]): string | undefined {
   return openVisibleThreads(tasks).length > 0
-    ? "This build keeps one visible conversation per bot, and you already have it: finish the work here, or open a hidden sub-thread on yourself with sub_threads (up to 3, each with its own model from list_models) and read its result back or have it report here with report_back."
+    ? "This build keeps one visible conversation per bot, and you already have it: finish the work here, or open a hidden sub-thread on yourself with sub_threads (up to 4, each with its own model from list_models) and read its result back or have it report here with report_back."
     : undefined;
 }

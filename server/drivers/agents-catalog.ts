@@ -278,7 +278,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "sub_threads",
     description:
-      "Your own hidden working threads, up to 3 open at once; the person never sees them. Each may run its own model (model_selection from list_models). create opens one with the complete first message (it will not see this conversation) — report_back true makes its result return to this conversation when it ends, otherwise read it later with session_read. list shows the open ones; delete removes one and frees its slot. Use them for parallel drafts, a second opinion from another model, or work the person need not watch.",
+      "Your own hidden working threads, up to 4 open at once; the person never sees them. Each may run its own model (model_selection from list_models). create opens one with the complete first message (it will not see this conversation) — report_back true makes its result return to this conversation when it ends, otherwise read it later with session_read. list shows the open ones; delete removes one and frees its slot. Use them for parallel drafts, a second opinion from another model, or work the person need not watch.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

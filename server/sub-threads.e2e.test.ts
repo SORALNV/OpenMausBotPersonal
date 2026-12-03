@@ -10,7 +10,7 @@ import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.
 type Entry = { step?: { tool: string }; response: any };
 type Turn = { botId: string; threadId: string; model?: string; evidence: Entry[] };
 
-it("gives a bot three hidden sub-threads of its own and never shows them to the person", async () => {
+it("gives a bot four hidden sub-threads of its own and never shows them to the person", async () => {
   const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, { scripted: true }, ["codex"]);
   const planPath = join(fixture.info.dataDir, "room-plan.json");
   const turns = () => existsSync(`${planPath}.evidence.jsonl`)
@@ -51,28 +51,30 @@ it("gives a bot three hidden sub-threads of its own and never shows them to the 
     const first = codex!.models[0]!;
     const codexModel = typeof first === "string" ? first : first.id;
 
-    const opened = await turn("Open three hidden working threads, one on the other engine.", [
+    const opened = await turn("Open four hidden working threads, one on the other engine.", [
       { tool: "sub_threads", arguments: { action: "create", title: "Draft A", message: "Draft the intro." } },
       { tool: "sub_threads", arguments: { action: "create", title: "Draft B", message: "Draft the outro.", model_selection: { instanceId: "codex", model: codexModel } } },
       { tool: "sub_threads", arguments: { action: "create", title: "Draft C", message: "Draft the middle." } },
-      { tool: "sub_threads", arguments: { action: "create", title: "Draft D", message: "One too many." }, expectError: true },
+      { tool: "sub_threads", arguments: { action: "create", title: "Draft D", message: "Draft the end." } },
+      { tool: "sub_threads", arguments: { action: "create", title: "Draft E", message: "One too many." }, expectError: true },
       { tool: "sub_threads", arguments: { action: "create", title: "No engine", message: "Bad model.", model_selection: { instanceId: "nope", model: "x" } }, expectError: true },
       { tool: "sub_threads", arguments: { action: "list" } },
     ]);
     expect(said(opened, "sub_threads", 0)).toContain("Opened sub-thread #Draft A on yourself");
     expect(said(opened, "sub_threads", 1)).toContain("Opened sub-thread #Draft B on yourself");
     expect(said(opened, "sub_threads", 2)).toContain("Opened sub-thread #Draft C on yourself");
-    expect(said(opened, "sub_threads", 3)).toContain("the limit");
-    expect(said(opened, "sub_threads", 4)).toContain('model instance "nope" is unavailable');
-    const list = JSON.parse(said(opened, "sub_threads", 5)) as { threads: Array<{ threadId: string; title: string; model: string }> };
-    expect(list.threads.map((thread) => thread.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C"]);
+    expect(said(opened, "sub_threads", 3)).toContain("Opened sub-thread #Draft D on yourself");
+    expect(said(opened, "sub_threads", 4)).toContain("the limit");
+    expect(said(opened, "sub_threads", 5)).toContain('model instance "nope" is unavailable');
+    const list = JSON.parse(said(opened, "sub_threads", 6)) as { threads: Array<{ threadId: string; title: string; model: string }> };
+    expect(list.threads.map((thread) => thread.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C", "[sub] Draft D"]);
     expect(list.threads.find((thread) => thread.title === "[sub] Draft B")!.model).toMatch(/codex/i);
     const draftA = list.threads.find((thread) => thread.title === "[sub] Draft A")!.threadId;
 
     // The person's conversation list keeps exactly the main chat: sub-threads are background work, marked as the bot's own.
     const tasks = await personTasks(scout.id);
     expect(tasks.filter((task: any) => !task.background && task.archivedAt === undefined)).toHaveLength(1);
-    expect(tasks.filter((task: any) => task.subThread === true).map((task: any) => task.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C"]);
+    expect(tasks.filter((task: any) => task.subThread === true).map((task: any) => task.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C", "[sub] Draft D"]);
 
     await expect.poll(async () => (await personTasks(scout.id)).filter((task: any) => task.subThread === true).every((task: any) => !task.busy)
       , { timeout: 20_000 }).toBe(true);
@@ -81,8 +83,8 @@ it("gives a bot three hidden sub-threads of its own and never shows them to the 
       { tool: "sub_threads", arguments: { action: "list" } },
     ]);
     expect(said(cleaned, "sub_threads", 0)).toContain("Deleted sub-thread #Draft A");
-    expect((JSON.parse(said(cleaned, "sub_threads", 1)) as { threads: unknown[] }).threads).toHaveLength(2);
-    expect((await personTasks(scout.id)).filter((task: any) => task.subThread === true)).toHaveLength(2);
+    expect((JSON.parse(said(cleaned, "sub_threads", 1)) as { threads: unknown[] }).threads).toHaveLength(3);
+    expect((await personTasks(scout.id)).filter((task: any) => task.subThread === true)).toHaveLength(3);
   } finally {
     await fixture.close();
   }

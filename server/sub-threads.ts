@@ -16,7 +16,7 @@ import type { ModelSelection } from "../shared/wire.ts";
 import { fitsOnOneLine } from "../shared/bot-profile.ts";
 import type { RouteContext } from "./routes/table.ts";
 
-export const MAX_SUB_THREADS = 3;
+export const MAX_SUB_THREADS = 4;
 
 type CheckedModelSelection =
   | { ok: true; selection: ModelSelection }
