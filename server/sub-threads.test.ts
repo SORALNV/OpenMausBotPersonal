@@ -59,15 +59,19 @@ describe("the sub-threads create model policy", () => {
     expect(f.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.default);
   });
 
-  it("falls back to the strong worker when the default is unavailable, without an error", async () => {
-    const f = fixture({ reject: (sel) => sel.model === SUB_THREAD_MODELS.default.model ? "mistral credit exhausted" : null });
-    const r = await f.call({ action: "create", title: "T", message: "Do the work." });
-    expect(r.status).toBe(201);
-    expect(f.asked).toEqual([SUB_THREAD_MODELS.default, SUB_THREAD_MODELS.fallback]);
-    expect(f.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.fallback);
+  it("climbs the chain only as far as it must: deepseek, then luna", async () => {
+    const down = fixture({ reject: (sel) => sel.model === SUB_THREAD_MODELS.default.model ? "flash is down" : null });
+    const deep = await down.call({ action: "create", title: "T", message: "Do the work." });
+    expect(deep.status).toBe(201);
+    expect(down.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.deepseek);
+
+    const both = fixture({ reject: (sel) => sel.model === SUB_THREAD_MODELS.default.model || sel.model === SUB_THREAD_MODELS.deepseek.model ? "mistral is down" : null });
+    const luna = await both.call({ action: "create", title: "T", message: "Do the work." });
+    expect(luna.status).toBe(201);
+    expect(both.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.luna);
   });
 
-  it("refuses the create outright when both workers are unavailable", async () => {
+  it("refuses the create outright when the whole chain is unavailable", async () => {
     const f = fixture({ reject: () => "no engines today" });
     const r = await f.call({ action: "create", title: "T", message: "Do the work." });
     expect(r.status).toBe(400);
@@ -76,14 +80,14 @@ describe("the sub-threads create model policy", () => {
 
   it("accepts an explicit strong-worker pick and refuses every other model by name", async () => {
     const strong = fixture();
-    const ok = await strong.call({ action: "create", title: "T", message: "Do the work.", model_selection: SUB_THREAD_MODELS.fallback });
+    const ok = await strong.call({ action: "create", title: "T", message: "Do the work.", model_selection: SUB_THREAD_MODELS.strong });
     expect(ok.status).toBe(201);
-    expect(strong.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.fallback);
+    expect(strong.created()!.modelSelection).toEqual(SUB_THREAD_MODELS.strong);
 
     const f = fixture();
     const r = await f.call({ action: "create", title: "T", message: "Do the work.", model_selection: { instanceId: "antigravity", model: "gemini-4-hydrogen" } });
     expect(r.status).toBe(400);
-    expect(String(r.body.error)).toContain("one of two workers");
+    expect(String(r.body.error)).toContain("one of four workers");
     expect(f.created()).toBeNull();
   });
 

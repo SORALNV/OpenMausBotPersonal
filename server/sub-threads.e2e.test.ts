@@ -65,7 +65,7 @@ it("gives a bot four hidden sub-threads of its own and never shows them to the p
     expect(said(opened, "sub_threads", 3)).toContain("Opened sub-thread #Draft D on yourself");
     expect(said(opened, "sub_threads", 4)).toContain("the limit");
     expect(said(opened, "sub_threads", 5)).toContain('model instance "nope" is unavailable');
-    expect(said(opened, "sub_threads", 6)).toContain("one of two workers");
+    expect(said(opened, "sub_threads", 6)).toContain("one of four workers");
     const list = JSON.parse(said(opened, "sub_threads", 7)) as { threads: Array<{ threadId: string; title: string; model: string }> };
     expect(list.threads.map((thread) => thread.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C", "[sub] Draft D"]);
     expect(list.threads.find((thread) => thread.title === "[sub] Draft B")!.model).toMatch(/GPT-6\.2 Sol/i);

@@ -76,7 +76,7 @@ export const SERVER_MEMORY_RETRY_TEXT = "[OpenMausBot started this again by itse
 export const SUB_THREAD_RETRY_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's run stopped before it finished. `;
 
 /** The second restart, when the default worker already had its one: the sub-thread now runs on the strong worker. */
-export const SUB_THREAD_ESCALATION_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's default worker stopped twice, so it now runs on Codex's gpt-6.2-sol at effort max. `;
+export const SUB_THREAD_ESCALATION_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — this sub-thread's default worker stopped twice, so it now runs on Codex's gpt-6.2-sol at effort high. `;
 
 /** A run the server had no room to start is the server's shortage: it starts again by itself, and no AI is asked about it. */
 export const ROOM_RETRY_TEXT = "[OpenMausBot started this again by itself, once: the last run could not start because this server had no room for another program. "
@@ -163,10 +163,10 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
     const escalated = answered.startsWith(SUB_THREAD_ESCALATION_LEAD);
     const retried = !escalated && answered.startsWith(SUB_THREAD_RETRY_LEAD);
     const retryable = input.kind === "stalled" || (input.kind === "failed" && retriesTeammateThread(failure, input.facts));
-    const onFallback = task.modelSelection?.instanceId === SUB_THREAD_MODELS.fallback.instanceId && task.modelSelection?.model === SUB_THREAD_MODELS.fallback.model;
-    if (escalated || !count.mayRetry || !retryable || (retried && onFallback)) return notifySubThreadOwner(input.bot, task, failure, escalated || retried);
+    const onStrong = task.modelSelection?.instanceId === SUB_THREAD_MODELS.strong.instanceId && task.modelSelection?.model === SUB_THREAD_MODELS.strong.model;
+    if (escalated || !count.mayRetry || !retryable || (retried && onStrong)) return notifySubThreadOwner(input.bot, task, failure, escalated || retried);
     const lead = retried ? SUB_THREAD_ESCALATION_LEAD : SUB_THREAD_RETRY_LEAD;
-    if (retried) store.patchTask?.(input.bot.id, input.threadId, { modelSelection: { ...SUB_THREAD_MODELS.fallback } });
+    if (retried) store.patchTask?.(input.bot.id, input.threadId, { modelSelection: { ...SUB_THREAD_MODELS.strong } });
     const failedAt = Date.now();
     schedule(() => {
       if (!store.bot(input.bot.id) || !store.taskByThread(input.bot.id, input.threadId)) return;

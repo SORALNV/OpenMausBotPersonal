@@ -80,7 +80,7 @@ describe("a sub-thread's own failure handling", () => {
     f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });
     expect(f.turnsOf("ada")).toHaveLength(2);
     expect(f.turnsOf("ada")[1]!.text).toContain(SUB_THREAD_ESCALATION_LEAD);
-    expect(f.patches()).toEqual([{ modelSelection: SUB_THREAD_MODELS.fallback }]);
+    expect(f.patches()).toEqual([{ modelSelection: SUB_THREAD_MODELS.strong }]);
     // The escalated run fails too: the opener hears now, and nothing starts again.
     f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });
     expect(f.turnsOf("ada")).toHaveLength(2);
@@ -91,7 +91,7 @@ describe("a sub-thread's own failure handling", () => {
   it("never escalates a worker that already runs the strong model: one retry, then the opener hears", () => {
     const f = fixture();
     const sub = f.ada.tasks.find((task) => task.threadId === "ada-sub") as Record<string, unknown>;
-    sub.modelSelection = { ...SUB_THREAD_MODELS.fallback };
+    sub.modelSelection = { ...SUB_THREAD_MODELS.strong };
     f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });
     expect(f.turnsOf("ada")).toHaveLength(1);
     f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });

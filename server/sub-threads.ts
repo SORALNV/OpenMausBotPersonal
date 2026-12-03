@@ -18,19 +18,22 @@ import type { RouteContext } from "./routes/table.ts";
 
 export const MAX_SUB_THREADS = 4;
 
-/** The only workers a sub-thread may run on: a cheap generalist by default, and the subscription strong worker a
- * create falls back to when the default is unavailable — and the model a run that keeps dying escalates to
- * (chief-notices). Nothing else may be named. */
+/** The only workers a sub-thread may run on. The default is the cheap generalist; the next two are what a create
+ * falls to when the one before is unavailable; the strong one is what a run that keeps dying escalates to
+ * (chief-notices) and what a truly stuck job may be named for. Nothing else may be picked. */
 export const SUB_THREAD_MODELS = {
   default: { instanceId: "mistral", model: "zai-glm-5-3-flash" },
-  fallback: { instanceId: "codex", model: "gpt-6.2-sol", effort: "max" },
+  deepseek: { instanceId: "mistral", model: "deepseek-v4-1-flash-1017" },
+  luna: { instanceId: "codex", model: "gpt-6-luna", effort: "max" },
+  strong: { instanceId: "codex", model: "gpt-6.2-sol", effort: "high" },
 } as const;
 
-const allowedSubThreadModel = (selection: ModelSelection): boolean =>
-  (selection.instanceId === SUB_THREAD_MODELS.default.instanceId && selection.model === SUB_THREAD_MODELS.default.model)
-  || (selection.instanceId === SUB_THREAD_MODELS.fallback.instanceId && selection.model === SUB_THREAD_MODELS.fallback.model);
+const SUB_THREAD_WORKERS = [SUB_THREAD_MODELS.default, SUB_THREAD_MODELS.deepseek, SUB_THREAD_MODELS.luna, SUB_THREAD_MODELS.strong] as const;
 
-const SUB_THREAD_MODEL_REFUSAL = "sub_threads runs on one of two workers: Mistral's zai-glm-5-3-flash (the default) or Codex's gpt-6.2-sol (effort max for hard jobs). model_selection may not name anything else in this build.";
+const allowedSubThreadModel = (selection: ModelSelection): boolean =>
+  SUB_THREAD_WORKERS.some((worker) => selection.instanceId === worker.instanceId && selection.model === worker.model);
+
+const SUB_THREAD_MODEL_REFUSAL = "sub_threads runs on one of four workers: Mistral's zai-glm-5-3-flash (the default) or deepseek-v4-1-flash-1017, Codex's gpt-6-luna (max) when neither is up, or Codex's gpt-6.2-sol (effort high or xhigh) for a job that truly needs it. model_selection may not name anything else in this build.";
 
 type CheckedModelSelection =
   | { ok: true; selection: ModelSelection }
@@ -95,8 +98,9 @@ export async function subThreadsRoute(deps: SubThreadsRouteDeps): Promise<void> 
     const picked = explicit && named.ok && !allowedSubThreadModel(named.selection)
       ? { ok: false as const, status: 400, error: SUB_THREAD_MODEL_REFUSAL }
       : named;
-    const fallback = !explicit && !picked.ok ? deps.checkedModelSelection(SUB_THREAD_MODELS.fallback, undefined, true) : null;
-    const chosen = fallback && fallback.ok ? fallback : picked;
+    // No explicit model: the default worker, else the next one up, never the conversation's own model.
+    const chain = !explicit && !picked.ok ? SUB_THREAD_WORKERS.slice(1).find((worker) => deps.checkedModelSelection(worker, undefined, true).ok) : undefined;
+    const chosen = chain ? { ok: true as const, selection: chain } : picked;
     if (!chosen.ok) return json(res, 400, { error: chosen.error });
     const selfRefused = deps.ownThreads.refusal(chosen.selection, from);
     if (selfRefused) return json(res, 400, { error: selfRefused });
