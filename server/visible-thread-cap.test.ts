@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archiveExtraVisibleThreads, openVisibleThreads, SINGLE_VISIBLE_THREAD_REFUSAL, singleVisibleSelfThreadRefusal } from "./visible-thread-cap.ts";
+import { archiveExtraVisibleThreads, openVisibleThreads, routineThreadBackground, SINGLE_VISIBLE_THREAD_REFUSAL, singleVisibleSelfThreadRefusal } from "./visible-thread-cap.ts";
 
 const task = (threadId: string, extra: Record<string, unknown> = {}) => ({ threadId, title: threadId, createdAt: 1, ...extra });
 
@@ -37,5 +37,15 @@ describe("one visible conversation per bot", () => {
     expect(singleVisibleSelfThreadRefusal(alone)).toMatch(/sub_threads/);
     expect(singleVisibleSelfThreadRefusal([task("run", { background: true })])).toBeUndefined();
     expect(SINGLE_VISIBLE_THREAD_REFUSAL).toContain("Archive that conversation first");
+  });
+});
+
+describe("a routine run that keeps its own conversation", () => {
+  it("works hidden in the personal build, and visible exactly where other builds keep it", () => {
+    expect(routineThreadBackground({ sameConversation: true }, true)).toBe(true);
+    expect(routineThreadBackground({ sameConversation: false }, true)).toBe(false);
+    expect(routineThreadBackground({ sameConversation: true }, false)).toBe(false);
+    expect(routineThreadBackground(null, true)).toBe(false);
+    expect(routineThreadBackground(undefined, true)).toBe(false);
   });
 });

@@ -42,6 +42,12 @@ export function markSubThreadTitles(store: Pick<Store, "bots" | "patchTask">): n
   return marked;
 }
 
+/** A routine run that keeps its own conversation (sameConversation) works in a hidden thread, so the
+ * conversation it keeps never takes the bot's one visible slot. Other runs keep the platform default. */
+export function routineThreadBackground(run: { sameConversation?: boolean } | null | undefined, personalBuild: boolean): boolean {
+  return personalBuild && run?.sameConversation === true;
+}
+
 /** The person tried to start another visible conversation on a bot that already keeps one. */
 export const SINGLE_VISIBLE_THREAD_REFUSAL = "This bot keeps a single visible conversation. Archive that conversation first, then a new one can start.";
 

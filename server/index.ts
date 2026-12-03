@@ -610,7 +610,7 @@ import { createInternalAppSettingsRoutes, createWindowPrefs } from "./routes/app
 import { createAppSettings } from "./app-settings/host.ts"; import { createPictureFiles } from "./app-settings/picture-file.ts";
 import { routeBackedRegistry } from "./app-settings/registry.ts";
 import { createTrustAnswers } from "./host/trust-answers.ts";
-import { createInternalThreadRoutes } from "./routes/internal-threads.ts"; import { subThreadsRoute } from "./sub-threads.ts"; import { archiveExtraVisibleThreads, markSubThreadTitles, openVisibleThreads, SINGLE_VISIBLE_THREAD_REFUSAL, singleVisibleSelfThreadRefusal } from "./visible-thread-cap.ts";
+import { createInternalThreadRoutes } from "./routes/internal-threads.ts"; import { subThreadsRoute } from "./sub-threads.ts"; import { archiveExtraVisibleThreads, markSubThreadTitles, openVisibleThreads, routineThreadBackground, SINGLE_VISIBLE_THREAD_REFUSAL, singleVisibleSelfThreadRefusal } from "./visible-thread-cap.ts";
 import { createBrowserEvidenceRoutes } from "./routes/browser-evidence.ts";
 import { createSignInCardRoutes } from "./routes/sign-in-cards.ts";
 import { createInternalChiefTeamRoutes } from "./routes/internal-chief-team.ts"; import { createInternalModelRoutes } from "./routes/internal-models.ts"; import { createOwnThreads } from "./host/own-threads.ts"; import { burstDefaultModel, burstProposalRefusal, createBurstHost } from "./host/burst-host.ts"; import { expandBurstTurnText } from "./burst/command.ts"; import { createBurstProposalRoutes, createBurstRoutes } from "./routes/burst.ts";
@@ -8755,7 +8755,7 @@ routines = new RoutineManager({
   },
   createTask: (botId, title, run) => {
     // On a Cloud home the routine's writer opens a run's conversation; a webhook run is the owner's, but its payload never reaches the lent Mac.
-    const task = store.createTask(botId, title, false, undefined, undefined, undefined, routineThreadModel(run && routines?.listRoutines().find((routine) => routine.id === run.routineId), routineModelChecks), undefined,
+    const task = store.createTask(botId, title, routineThreadBackground(run, process.env.OMB_PERSONAL_BUILD === "1"), undefined, undefined, undefined, routineThreadModel(run && routines?.listRoutines().find((routine) => routine.id === run.routineId), routineModelChecks), undefined,
       CLOUD_HOME && run ? (created) => threadStarters.set(created.threadId, run.triggerSource === "webhook" ? CLOUD_OWNER_KEY! : routineOpener(run.routineId)) : undefined);
     if (task && run?.triggerSource === "webhook") outsideLineage.mark(task.threadId);
     return task;
