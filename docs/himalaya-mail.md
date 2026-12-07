@@ -56,6 +56,30 @@ ackは未完了ならnext_cursor、完了ならcheckpointのみを確定し、�
 
 このCLIから得たメール情報はPersonal版の入力欄・定期実行用自動マスクを通らない。依頼された本文や差出人等をボットが読むと、設定済み外部モデルにも渡りうる。匿名化必須のメールにこの経路を使わない。Keychainの既存認証をHimalayaが参照し、OSの確認が出た場合は利用者がMac上で対応する。認証エラーでは子プロセスの生ログをボットへ転送しない。
 
+## 送信ドラフトと承認
+
+送信は `scripts/himalaya-send.mjs` の承認付きラッパーだけで行う。読み取りラッパーは従来どおりで、その許可範囲は変わらない。削除・移動・フラグ変更・添付ファイルの保存はどの経路でも未対応のまま、扱えるようになったのは送信の「ボットによる下書き」と「利用者による対話承認」だけである。ボットは承認を実行できず、送信は利用者のターミナル操作なしには起こらない。
+
+ボットが実行できるのは `draft`・`list`・`show`・`cancel`・`sent` まで。`draft` は承認待ちの下書きを作成して `id` と `approve_command` を返す。`list` は本文を含まない保留一覧、`show --id ID` は本文を含む1件、`cancel --id ID` は取消、`sent` は直近の送信履歴を返す。アカウント名は読み取りラッパーの `accounts` の結果にある名前だけで指定し、ラッパー自身も実アカウント一覧と照合して、不一致は `ACCOUNT_MISSING` で拒否する。
+
+```sh
+# ボットが実行できる操作
+/opt/homebrew/bin/node /Users/sora/Code/OpenMausBot/scripts/himalaya-send.mjs draft --account ACCOUNT --to user@example.test --subject 件名 --body 本文
+/opt/homebrew/bin/node /Users/sora/Code/OpenMausBot/scripts/himalaya-send.mjs draft --account ACCOUNT --to user@example.test --cc other@example.test --subject 件名 --body-file /path/to/body.txt
+/opt/homebrew/bin/node /Users/sora/Code/OpenMausBot/scripts/himalaya-send.mjs list
+/opt/homebrew/bin/node /Users/sora/Code/OpenMausBot/scripts/himalaya-send.mjs show --id ID
+/opt/homebrew/bin/node /Users/sora/Code/OpenMausBot/scripts/himalaya-send.mjs cancel --id ID
+/opt/homebrew/bin/node /Users/sora/Code/OpenMausBot/scripts/himalaya-send.mjs sent
+# 承認は利用者が対話ターミナルで実行する
+/opt/homebrew/bin/node /Users/sora/Code/OpenMausBot/scripts/himalaya-send.mjs approve --id ID
+```
+
+`draft` の応答に含まれる `approve_command`（`himalaya-send.mjs approve --id ID`）をボットはそのまま利用者へ報告する。承認は上記のフルパスで対話ターミナルから実行する。`approve` はアカウント・宛先（To・Cc・Bcc）・件名・本文・作成時刻・有効期限・試行回数をすべて表示してから `この内容で送信しますか？ [y/N]` を出し、明示的な `y` だけが `himalaya message compose --send` で送信する。それ以外の応答は何も送らない。承認には標準入出力が本物のTTYであることが必要で、パイプや自動化された入力は `TTY_REQUIRED` で失敗する。送信に成功すると下書きは削除され、本文を除いた記録に受信receiptと送信時刻を付けて `sent` へ保存される。
+
+下書きは作成から24時間で失効し、失効したものは次の操作の前に自動削除される。失効後の承認は `DRAFT_NOT_FOUND`。保留は最大20件で、満杯時の `draft` は `QUEUE_FULL`。承認時の送信に失敗すると試行回数を1増やし、同じ下書きの再承認で再試行できる。3回失敗すると下書きは failed となり、以降の承認は `CONFLICT` で拒否される。`sent` は直近50件のreceiptだけを保持し、本文は保存しない。エラーは `ARGUMENT`・`ACCOUNT_MISSING`・`QUEUE_FULL`・`TTY_REQUIRED`・`DRAFT_NOT_FOUND`・`CONFLICT`・`STATE_LOCKED` 等の固定コードだけで、生のstdout/stderrや例外メッセージは返さない。
+
+記録は設定ファイルと同じディレクトリの `send-state/`（`pending/`・`sent/`・排他lock `send.lock`）に保存する。ディレクトリ0700・ファイル0600で所有者・symlink・親ディレクトリを検査し、atomic renameとfsyncを使い、同時実行は `STATE_LOCKED` で停止する。保留下書きは本文を含むメール内容が平文のままディスクに置かれ、送信・失効・取消のいずれかで初めて削除される。`sent` の記録も宛先・件名・receiptは平文のまま残る。
+
 ## 検証
 
 ```sh

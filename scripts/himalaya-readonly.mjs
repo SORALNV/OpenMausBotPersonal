@@ -190,7 +190,7 @@ export function executeRead(binary, command, limits = {}) {
   });
 }
 
-function privateStat(stat, directory, code) {
+export function privateStat(stat, directory, code) {
   if (stat.uid !== process.getuid() || (stat.mode & 0o7777) !== (directory ? 0o700 : 0o600) || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)) fail(code);
   return stat;
 }
@@ -200,7 +200,7 @@ function configIdentity(config) {
     return createHash("sha256").update(JSON.stringify([resolve(config), stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs])).digest("hex");
   } catch { fail("CONFIG"); }
 }
-function checkDirectories(directory, privateLeaf = true) {
+export function checkDirectories(directory, privateLeaf = true) {
   const absolute = resolve(directory);
   let path = parse(absolute).root;
   for (const part of absolute.slice(path.length).split("/").filter(Boolean)) {
