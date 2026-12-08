@@ -19,7 +19,7 @@ const MAX_BODY_BYTES = 200_000;
 const MAX_RECORD_BYTES = 400_000;
 const ARCHIVE_KEEP = 50;
 const SEND_CODES = new Set(["ARGUMENT", "CONFIG", "ACCOUNT_MISSING", "UNSUPPORTED_BACKEND", "TIMEOUT", "OUTPUT_LIMIT", "PROCESS_EXIT", "INVALID_JSON"]);
-const CLI_CODES = new Set([...SEND_CODES, "TTY_REQUIRED", "STATE_INVALID", "STATE_LOCKED", "DRAFT_NOT_FOUND", "QUEUE_FULL", "CONFLICT", "CANCELED"]);
+const CLI_CODES = new Set([...SEND_CODES, "SEND_UNCERTAIN", "TTY_REQUIRED", "STATE_INVALID", "STATE_LOCKED", "DRAFT_NOT_FOUND", "QUEUE_FULL", "CONFLICT", "CANCELED"]);
 const OPERATIONS = new Set(["draft", "list", "show", "cancel", "approve", "sent"]);
 const FLAGS = new Set(["account", "to", "cc", "bcc", "subject", "body", "body-file", "id"]);
 const ADDRESS = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/u;
@@ -130,7 +130,7 @@ function addresses(value, count) {
 }
 function validatePending(data, id) {
   if (!exactKeys(data, RECORD_KEYS)) fail("STATE_INVALID");
-  if (data.id !== id || data.status !== "pending" && data.status !== "failed") fail("STATE_INVALID");
+  if (data.id !== id || !["pending", "failed", "uncertain"].includes(data.status)) fail("STATE_INVALID");
   accountName(data.account);
   const total = data.to.length + data.cc.length + data.bcc.length;
   if (!total || total > MAX_RECIPIENTS) fail("STATE_INVALID");
@@ -295,9 +295,12 @@ async function confirmOnTerminal(record) {
   ].filter(Boolean);
   for (const line of lines) process.stdout.write(`${line}\n`);
   const answer = await new Promise(resolve => {
-    const interface_ = createInterface({ input: process.stdin });
+    const interface_ = createInterface({ input: process.stdin, output: process.stdout });
     interface_.once("close", () => resolve(""));
-    interface_.question("この内容で送信しますか？ [y/N] ", reply => { interface_.close(); resolve(reply.trim().toLowerCase()); });
+    interface_.question("この内容で送信しますか？ [y/N] ", reply => {
+      resolve(reply.trim().toLowerCase());
+      interface_.close();
+    });
   });
   return answer === "y" || answer === "yes";
 }
@@ -337,22 +340,22 @@ export async function runSend(argv, { binary = DEFAULT_BINARY, config = DEFAULT_
       return { version: 1, canceled: values.id };
     }
     const record = store.readPending(values.id);
-    if (record.status === "failed") fail("CONFLICT");
+    if (record.status === "uncertain" || record.attempts > 0) fail("SEND_UNCERTAIN");
     if (Date.parse(record.expires_at) <= now()) { store.removePending(values.id); fail("DRAFT_NOT_FOUND"); }
     if (!(await confirm(record))) return { version: 1, approved: false, id: values.id };
-    const receipt = await sendOnce(binary, config, record, execute);
-    const archived = { ...record, body: "", attempts: record.attempts + 1, status: "sent", receipt, sent_at: new Date(now()).toISOString().replace(/\.\d{3}Z$/u, "Z"), last_error: null };
-    store.removePending(values.id);
-    store.archiveSent(archived);
-    return { version: 1, approved: true, id: values.id, receipt };
-  } catch (error) {
-    if (operation === "approve" && error instanceof SendError && SEND_CODES.has(error.code)) {
-      try {
-        const record = store.readPending(values.id);
-        store.writePending({ ...record, attempts: record.attempts + 1, last_error: error.code, status: record.attempts + 1 >= MAX_ATTEMPTS ? "failed" : record.status });
-      } catch { /* The send failure is the reported outcome. */ }
+    if (Date.parse(record.expires_at) <= now()) fail("DRAFT_NOT_FOUND");
+    // Persist a no-retry marker before dispatch: even a crash may follow server acceptance.
+    const attempted = { ...record, attempts: 1, last_error: "SEND_UNCERTAIN", status: "uncertain" };
+    store.writePending(attempted);
+    let receipt;
+    try {
+      receipt = await sendOnce(binary, config, record, execute);
+      store.archiveSent({ ...attempted, body: "", status: "sent", receipt, sent_at: new Date(now()).toISOString().replace(/\.\d{3}Z$/u, "Z"), last_error: null });
+    } catch {
+      fail("SEND_UNCERTAIN");
     }
-    throw error;
+    store.removePending(values.id);
+    return { version: 1, approved: true, id: values.id, receipt };
   } finally {
     try { store.close(); } catch { /* The outcome is already decided. */ }
   }
@@ -364,7 +367,9 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
   } catch (error) {
     const code = safe(error);
     process.stdout.write(JSON.stringify({ version: 1, error: { code } }) + "\n");
-    process.stderr.write(`失敗しました。コード: ${code}\n`);
+    process.stderr.write(code === "SEND_UNCERTAIN"
+      ? "送信結果を確認できません。同じ下書きは再送できません。送信済みフォルダーまたは宛先側で確認してください。\n"
+      : `失敗しました。コード: ${code}\n`);
     process.exitCode = 1;
   }
 }

@@ -76,7 +76,7 @@ ackは未完了ならnext_cursor、完了ならcheckpointのみを確定し、�
 
 `draft` の応答に含まれる `approve_command`（`himalaya-send.mjs approve --id ID`）をボットはそのまま利用者へ報告する。承認は上記のフルパスで対話ターミナルから実行する。`approve` はアカウント・宛先（To・Cc・Bcc）・件名・本文・作成時刻・有効期限・試行回数をすべて表示してから `この内容で送信しますか？ [y/N]` を出し、明示的な `y` だけが `himalaya message compose --send` で送信する。それ以外の応答は何も送らない。承認には標準入出力が本物のTTYであることが必要で、パイプや自動化された入力は `TTY_REQUIRED` で失敗する。送信に成功すると下書きは削除され、本文を除いた記録に受信receiptと送信時刻を付けて `sent` へ保存される。
 
-下書きは作成から24時間で失効し、失効したものは次の操作の前に自動削除される。失効後の承認は `DRAFT_NOT_FOUND`。保留は最大20件で、満杯時の `draft` は `QUEUE_FULL`。承認時の送信に失敗すると試行回数を1増やし、同じ下書きの再承認で再試行できる。3回失敗すると下書きは failed となり、以降の承認は `CONFLICT` で拒否される。`sent` は直近50件のreceiptだけを保持し、本文は保存しない。エラーは `ARGUMENT`・`ACCOUNT_MISSING`・`QUEUE_FULL`・`TTY_REQUIRED`・`DRAFT_NOT_FOUND`・`CONFLICT`・`STATE_LOCKED` 等の固定コードだけで、生のstdout/stderrや例外メッセージは返さない。
+下書きは作成から24時間で失効し、失効したものは次の操作の前に自動削除される。失効後の承認は `DRAFT_NOT_FOUND`。保留は最大20件で、満杯時の `draft` は `QUEUE_FULL`。承認後、送信処理に入る前に下書きを再送不可として記録する。送信結果を確認できない場合は `SEND_UNCERTAIN` となり、同じ下書きは再承認できない。旧版で試行済みの下書きも同様。送信済みフォルダーや宛先側で確認し、記録がないことだけで未送信と判断しない。`sent` は直近50件のreceiptだけを保持し、本文は保存しない。エラーは `ARGUMENT`・`ACCOUNT_MISSING`・`QUEUE_FULL`・`TTY_REQUIRED`・`DRAFT_NOT_FOUND`・`CONFLICT`・`STATE_LOCKED` 等の固定コードだけで、生のstdout/stderrや例外メッセージは返さない。
 
 記録は設定ファイルと同じディレクトリの `send-state/`（`pending/`・`sent/`・排他lock `send.lock`）に保存する。ディレクトリ0700・ファイル0600で所有者・symlink・親ディレクトリを検査し、atomic renameとfsyncを使い、同時実行は `STATE_LOCKED` で停止する。保留下書きは本文を含むメール内容が平文のままディスクに置かれ、送信・失効・取消のいずれかで初めて削除される。`sent` の記録も宛先・件名・receiptは平文のまま残る。
 

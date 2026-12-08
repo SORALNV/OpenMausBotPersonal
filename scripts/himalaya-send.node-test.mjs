@@ -200,24 +200,22 @@ test("a confirmed approve sends exactly once and archives a body-free record", a
   assert.deepEqual(history.sent[0].receipt, { delivered: true });
 });
 
-test("send failures consume the attempt budget and then lock the draft", async context => {
+test("the dispatch marker is durable before send and blocks a second attempt", async context => {
   const f = fixture(context);
   const { draft } = await f.run(DRAFT);
-  f.respond(async () => { throw new ReadError("PROCESS_EXIT"); });
-  for (const attempts of [1, 2]) {
-    await assert.rejects(f.run(["approve", "--id", draft.id], { tty: true, confirm: async () => true }), { code: "PROCESS_EXIT" });
-    const record = await f.run(["show", "--id", draft.id]);
-    assert.equal(record.draft.attempts, attempts);
-    assert.equal(record.draft.status, "pending");
-    assert.equal(record.draft.last_error, "PROCESS_EXIT");
-  }
-  await assert.rejects(f.run(["approve", "--id", draft.id], { tty: true, confirm: async () => true }), { code: "PROCESS_EXIT" });
-  const failed = await f.run(["show", "--id", draft.id]);
-  assert.equal(failed.draft.status, "failed");
-  assert.equal(failed.draft.attempts, 3);
-  assert.equal(failed.draft.last_error, "PROCESS_EXIT");
-  await assert.rejects(f.run(["approve", "--id", draft.id], { tty: true, confirm: async () => true }), { code: "CONFLICT" });
-  assert.equal((await f.run(["show", "--id", draft.id])).draft.attempts, 3);
+  const approve = () => f.run(["approve", "--id", draft.id], { tty: true, confirm: async () => true });
+  f.respond(async () => {
+    const marker = JSON.parse(readFileSync(f.pendingPath(draft.id), "utf8"));
+    assert.equal(marker.status, "uncertain");
+    assert.equal(marker.attempts, 1);
+    throw new ReadError("PROCESS_EXIT");
+  });
+  await assert.rejects(approve(), { code: "SEND_UNCERTAIN" });
+  const { draft: attempted } = await f.run(["show", "--id", draft.id]);
+  assert.equal(attempted.status, "uncertain");
+  assert.equal(attempted.last_error, "SEND_UNCERTAIN");
+  await assert.rejects(approve(), { code: "SEND_UNCERTAIN" });
+  assert.equal(f.calls.length, 2);
 });
 
 test("drafts expire twenty-four hours after creation", async context => {
@@ -314,11 +312,11 @@ test("child diagnostics never surface in typed errors", async context => {
   const f = fixture(context);
   const { draft } = await f.run(DRAFT);
   f.respond(async () => { throw new Error("FAKE_SECRET_DIAGNOSTIC"); });
-  await assert.rejects(f.run(["approve", "--id", draft.id], { tty: true, confirm: async () => true }), error => error instanceof SendError && error.code === "PROCESS_EXIT" && !error.message.includes("FAKE_SECRET_DIAGNOSTIC") && !JSON.stringify(error).includes("FAKE_SECRET_DIAGNOSTIC"));
+  await assert.rejects(f.run(["approve", "--id", draft.id], { tty: true, confirm: async () => true }), error => error instanceof SendError && error.code === "SEND_UNCERTAIN" && !error.message.includes("FAKE_SECRET_DIAGNOSTIC") && !JSON.stringify(error).includes("FAKE_SECRET_DIAGNOSTIC"));
   const record = await f.run(["show", "--id", draft.id]);
   assert.equal(record.draft.attempts, 1);
-  assert.equal(record.draft.last_error, "PROCESS_EXIT");
-  assert.equal(record.draft.status, "pending");
+  assert.equal(record.draft.last_error, "SEND_UNCERTAIN");
+  assert.equal(record.draft.status, "uncertain");
 });
 
 test("the CLI reports typed JSON errors without touching HOME", async context => {
