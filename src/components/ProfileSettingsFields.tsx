@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useStore, type ConfigStatus } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { AboutMeSettings } from "./AboutMeSettings";
+import { serverFetch } from "@/lib/relay-server";
 
 export function ProfileFields() {
   const { state, dispatch } = useStore();
@@ -13,7 +14,7 @@ export function ProfileFields() {
   }, [state.config?.profile?.name, state.config?.profile?.email]);
 
   const save = () => {
-    void fetch("/api/config", {
+    void serverFetch("/api/config", {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ profile: { name: name.trim(), email: email.trim().toLowerCase() } }),

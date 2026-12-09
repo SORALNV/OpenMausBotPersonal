@@ -15,12 +15,16 @@ import { retriesTeammateThread, type RoutineFailureFacts } from "../routine-reco
 import { queueSteeredMessage } from "../steer-queue.ts";
 import { SUB_THREAD_MODELS } from "../sub-threads.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "../store.ts";
+import type { Coordinator, CoordinateBotsCall } from "../coordinator.ts";
+import type { PeerDeliveryReceipt } from "../peer-delivery.ts";
 
 type PeerAsk = NonNullable<Message["peerAsk"]>;
 
 export interface ChiefNoticeDeps {
   store: Pick<Store, "bots" | "bot" | "tasks" | "taskByThread" | "groupByThread" | "createTask" | "appendMessage" | "messagesFor" | "activePath"> & Partial<Pick<Store, "patchMessage" | "patchTask">>;
   assignerOf(threadId: string): unknown;
+  /** Who asked, with reply resume, for this thread's newest assignment, and whether it was a question, when it failed (`failedRequester`). */
+  failedRequester?(threadId: string): FailedRequest | undefined;
   notify(notification: Notification | null): void;
   threadBusy(botId: string, threadId: string): boolean;
   botAtThreadCapacity(botId: string): boolean;
@@ -85,6 +89,23 @@ export const SUB_THREAD_SOL_LEAD = `${RETRY_LEAD}OpenMausBot, automatically — 
 export const ROOM_RETRY_TEXT = "[OpenMausBot started this again by itself, once: the last run could not start because this server had no room for another program. "
   + "Continue the request above from where it stopped and finish it. If the same problem comes back, say exactly what is blocking and stop.]";
 
+/** The bot that asked, with reply resume, for this thread's newest assignment, and whether it asked a question (consult). */
+export interface FailedRequest { botId: string; consult: boolean }
+
+/** Who asked for the work this thread's newest assignment was, when that assignment failed. */
+export function failedRequester(coordinator: Pick<Coordinator, "inThread" | "node">, threadId: string): FailedRequest | undefined {
+  const last = coordinator.inThread(threadId).at(-1);
+  const botId = last?.status === "failed" && last.reply === "resume" && last.parentId ? coordinator.node(last.parentId)?.botId : undefined;
+  return last && botId ? { botId, consult: last.mode === "consult" } : undefined;
+}
+
+/** What retry_thread tells the Chief: a retry of its own failed request comes back to it; any other result stays there. */
+export function retriedMessage(botName: string, title: string, how: "request" | "turn"): string {
+  return how === "request"
+    ? `${botName}'s thread #${title} is running again as a new request from you: its result comes back to this conversation and resumes you.`
+    : `${botName}'s thread #${title} is running again. Its result stays in that thread; you are not woken for it — check later with list_threads or session_search if you need to.`;
+}
+
 export function createChiefNotices(deps: ChiefNoticeDeps) {
   const { store } = deps;
   const incidentLedger = new IncidentLedger();
@@ -130,16 +151,38 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
   }
 
   /** The one way a teammate's stopped thread runs again: a Chief's retry_thread and OpenMausBot's automatic retry both
-   * start it here, after the same refusal checks. Throws the refusal, or why the start failed. */
-  async function retryThread(input: { chief: BotRecord; bot: BotRecord; threadId: string; unattended: boolean; note?: string; automatic?: true }): Promise<void> {
+   * start it here, after the same refusal checks. Throws the refusal, or why the start failed. A Chief's retry of an idle
+   * thread whose bot is busy elsewhere (at its turn limit, or in a room's turn) waits in that thread's queue instead, and
+   * the queue starts it when the bot frees up. A thread that still runs, shuts down or already waits is refused as before. */
+  async function retryThread(input: { chief: BotRecord; bot: BotRecord; threadId: string; unattended: boolean; note?: string; automatic?: true;
+    /** The retrying Chief's own coordinate_bots, from its current turn; left out from a room, where it would address the room, not this thread. */
+    coordinateBots?: (call: CoordinateBotsCall) => Promise<{ status: number; body: Record<string, unknown> }> }): Promise<"request" | "turn" | "queued"> {
     const refused = retryRefusal(input.bot.id, input.threadId);
     if (refused) throw new Error(refused);
+    // The Chief's own request failed here: it asks again from its current turn, so the result wakes it as the first would have.
+    const failed = input.automatic || !input.coordinateBots ? undefined : deps.failedRequester?.(input.threadId);
+    if (input.coordinateBots && failed?.botId === input.chief.id) {
+      const note = input.note ? ` Note: ${quoteInNote(input.note, 300)}` : "";
+      // A question stays a question: asked again, the teammate still acts on nothing.
+      const sent = await input.coordinateBots({ botIds: [input.bot.id], thread: input.threadId, reply: "resume", consult: failed.consult, rework: false,
+        message: `Your last run in this thread stopped before it finished my request, so I am asking again.${note} Continue the request above from where it stopped and finish it. If the same problem comes back, say exactly what is blocking and stop.` });
+      const receipt = (sent.body.receipts as PeerDeliveryReceipt[] | undefined)?.[0];
+      if (sent.status !== 200 || !receipt || receipt.outcome === "failed") throw new Error(String(receipt?.detail ?? sent.body.error ?? "Not delivered."));
+      return "request";
+    }
     const chief = peerName(input.chief.name);
     const lead = input.automatic
       ? `${AUTO_RETRY_LEAD}, once, before telling ${chief}, your Chief of Staff, that this thread's last run failed.`
       : `${RETRY_LEAD}${chief}, your Chief of Staff, after this thread's last run stopped.${input.note ? ` Note from ${chief}: ${quoteInNote(input.note, 300)}` : ""}`;
-    await deps.startTurn(input.bot.id, `${lead} Continue the request above from where it stopped and finish it. If the same problem comes back, say exactly what is blocking and stop.]`,
-      { threadId: input.threadId, unattended: input.unattended, peerAsk: { botId: input.chief.id, name: input.chief.name, ...(input.unattended ? { unattended: true } : {}) } });
+    const text = `${lead} Continue the request above from where it stopped and finish it. If the same problem comes back, say exactly what is blocking and stop.]`;
+    const peerAsk = { botId: input.chief.id, name: input.chief.name, ...(input.unattended ? { unattended: true } : {}) };
+    const atCapacity = !input.automatic && deps.botAtThreadCapacity(input.bot.id);
+    if (atCapacity || (!input.automatic && deps.groupTurnActive(input.bot.id))) {
+      queueSteeredMessage(input.bot.id, input.threadId, text, { reason: atCapacity ? "capacity" : "group-turn", unattended: input.unattended, peerAsk });
+      return "queued";
+    }
+    await deps.startTurn(input.bot.id, text, { threadId: input.threadId, unattended: input.unattended, peerAsk });
+    return "turn";
   }
 
   /** A bot's own sub-thread: OpenMausBot restarts its failed run once, then leaves one line in the thread that opened it.
@@ -149,7 +192,9 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
     const opener = task.openedBy?.threadId;
     if (!opener || opener === task.threadId || !store.taskByThread(bot.id, opener)) return;
     const detail = redactSecretsInText(failure);
-    const line = `Sub-thread "${task.title ?? "untitled"}" ${retried ? "stopped again after its automatic restart" : "stopped without finishing"}: ${detail}. Read what it did with session_read, then start it again with sub_threads if it should finish.`;
+    const line = serverLine(deps.threadLanguage?.(opener), retried ? "server.subThread.ownerStoppedAgain" : "server.subThread.ownerStopped", {
+      title: task.title ?? "untitled", detail,
+    });
     store.appendMessage(opener, {
       role: "bot",
       kind: "activity",
@@ -246,7 +291,7 @@ export function createChiefNotices(deps: ChiefNoticeDeps) {
     const notices = store.tasks(chief.id).find((candidate) => (candidate.title === input.title || (input.title === INCIDENTS_THREAD_TITLE && candidate.title === OLD_INCIDENTS_THREAD_TITLE)) && !candidate.archivedAt &&
         (!routing || routing.startedBy(candidate.threadId) === (person ?? undefined)))
       ?? store.createTask(chief.id, input.title, false, undefined, { botId: chief.id, name: chief.name, at: Date.now() }, undefined, undefined, undefined,
-        routing && person ? (created) => routing.open(created.threadId, person) : undefined, true);
+        routing && person ? (created) => routing.open(created.threadId, person) : undefined, undefined, true);
     if (!notices || notices.threadId === threadId) return tellThePerson();
     if (routing && person && routing.startedBy(notices.threadId) === undefined) routing.open(notices.threadId, person);
     const spent = chiefBudget.take(chief.id);

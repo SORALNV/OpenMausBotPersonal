@@ -4,9 +4,9 @@ import { dirname, join } from "node:path";
 
 import { DATA_DIR } from "./config.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { OwnedFile } from "./atomic.ts"; import { saveSoon } from "./save-batch.ts"; import { RunProgressSave } from "./routine-progress-save.ts";
+import { OwnedFile } from "./atomic.ts"; import { beginSaves, endSaves, saveSoon } from "./save-batch.ts"; import { RunProgressSave } from "./routine-progress-save.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { activeRunsOf, nextDueOf, schedulerDueOf, wakeHoldOf } from "./routine-due.ts";
+import { activeRunsOf, nextDueOf, schedulerDueOf, wakeHoldOf, type SleepReads } from "./routine-due.ts";
 import { startDueTimer, type DueTimer } from "./due-timer.ts";
 import type { GroupGoalRunStatus } from "../shared/group-goal-run.ts";
 import type { RoutineRequestOperation } from "../shared/routine-request.ts";
@@ -15,34 +15,33 @@ import { intervalAllowsOccurrence, intervalHasRestrictions, isSameLocalDay, late
 import { limitResetOccurrence, mergeScheduleUpdate, nextOccurrence, RoutineScheduleError, type RoutineSchedule, type RoutineScheduleInput } from "./routine-schedules.ts";
 import { runsOnce } from "../shared/limit-reset.ts"; import { limitResetRunOwed } from "./limit-reset-owed.ts";
 import {
-  ROUTINE_HANDOFF_WAIT, isRoutineProblemRun, type RoutineAccess, type RoutineCheck, type RoutineContextAttachment, type RoutineDelivery, type RoutineIntervalWindow, type RoutineRetryCause,
-  type RoutineHoldCause, type RoutineRunReport, type RoutineRunStatus, type RoutineRunTrigger,
+  ROUTINE_HANDOFF_WAIT, isRoutineProblemRun, type RoutineAccess, type RoutineCheck, type RoutineCheckAccounts, type RoutineContextAttachment, type RoutineDelivery, type RoutineIntervalWindow, type RoutineRetryCause,
+  type RoutineComputer, type RoutineHoldCause, type RoutineRunReport, type RoutineRunStatus, type RoutineRunTrigger,
 } from "../shared/routines.ts";
 import type { PartPair, RoutinePart } from "./package-parts.ts";
 import {
   composeExecutionPrompt, continuityCarry, ROUTINE_DEFERRAL_NOTICE_MS, ROUTINE_SUPERSEDED,
-  routineFailure, routineHostWarning, supersededBy,
+  routineFailure, supersededBy,
 } from "./routine-execution.ts";
 import {
-  dispatchRefusal, engineFacts, nextScheduledRun, recoverRun, requeueOnce, startPrompt, weekRuns, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerMark, type RoutineOwnerNotice,
+  dispatchRefusal, engineFacts, nextScheduledRun, recoverRun, requeueOnce, startPrompt, type RefusedRunLine, type RoutineAlert, type RoutineFailureFacts, type RoutineOwnerMark, type RoutineOwnerNotice,
 } from "./routine-recovery.ts";
-import { askOf, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
+import { openAsk, settleAsk, waitingFor, type RoutineRunAsk } from "./routine-waits.ts";
 import { failsLikeLastOutcome, outcomesNewestFirst } from "./routine-outcomes.ts"; import { createRunGate, type RunPreparation } from "./routine-run-gate.ts";
 import { busyWait, markStop, RunClock, runOverLimit, SlowStops, withBoundedStops, type StopState } from "./routine-bounds.ts"; import { keepUnreadableAside, readRoutineFile, UNREADABLE_RETRY_MS } from "./routine-file.ts";
-import { noStartAlert, noStartSpacing, turnBackOn } from "./routine-no-start.ts"; import { afterRunSpacing, failureSpacingAlert, runSpacing } from "./routine-failure-spacing.ts"; import { blockingRun, recordSkip, type RoutineSkips } from "./routine-skips.ts";
+import { noStartAlert, turnBackOn } from "./routine-no-start.ts"; import { afterRunSpacing, failureSpacingAlert, runSpacing } from "./routine-failure-spacing.ts"; import { blockingRun, recordSkip, type RoutineSkips } from "./routine-skips.ts";
 import { restartRetryAt, startupDecision } from "./routine-restarts.ts"; import { routineHealthOf, type RoutineHealth } from "./routine-health.ts"; import { Occurrences, ROUTINE_TURN_GONE } from "./routine-occurrences.ts"; import type { Occurrence } from "./routine-ledger.ts";
 import { CATCH_UP_MS, planOccurrence, settleRestored, staggered } from "./routine-catch-up.ts"; import { evictRuns } from "./routine-run-history.ts"; import { RunWatch } from "./routine-run-watch.ts"; import { scheduleSection, type ScheduleSection } from "./routine-schedule-report.ts";
 import { EVENT_RETRY_WINDOW_MS, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts"; import { waitsToWakeAgain, wakeGiveUp, wakeRetry, wakeRetryEnded, type WakeRetryMark } from "./routine-wake-retry.ts";
-import { attachmentPathsOf } from "./routine-attachments.ts";
-import { cloneRoutine, cloneRun, routineRequestOwnerKey, type RoutineRequestOwner } from "./routine-rows.ts";
+import { attachmentPathsOf, cloneAttachments } from "./routine-attachments.ts"; import { cloneRoutine, routinesWithHealth, routineWithHealth, runHeldById } from "./routine-list.ts";
 import { runThreadDecision } from "./routine-same-conversation.ts";
 import { loadInstalledPackage, matchingRequestReceipt, rememberRequest } from "./routine-load.ts";
 import { applyHolds, holdCauses, type AppliedHolds } from "./routine-holds.ts";
-import { cancelUnfinishedRuns, interruptRunTurns } from "./routine-stops.ts";
-import { sanitizeInput } from "./routine-input.ts";
-import { applyCheckResult, clipRunOutput, codedLine, conversationGoneCodes, routineLine, runLineFields, type RoutineLine, type RoutineLineCodes, type RoutineTroubleCode } from "./routine-lines.ts";
+import { cancelUnfinishedRuns, interruptRunTurns } from "./routine-stops.ts"; import { refuseKeptComputer } from "./routine-computer.ts";
+import { sanitizeInput } from "./routine-input.ts"; import { dropRoutineBot, earliestLanePlan, occurrenceRoutineId, freeLaneBots, lanesPaused, occurrenceRow, onLane, routineBots, runLane, updatedRoutineBots } from "./routine-lanes.ts";
+import { applyCheckResult, codedLine, conversationGoneCodes, keptRunOutput, nothingNewLine, routineLine, runLineFields, type RoutineLine, type RoutineLineCodes, type RoutineTroubleCode } from "./routine-lines.ts";
 import { checkHold, CHECK_BOOT_HOLD_MS, type CheckHold } from "./routine-check-pacing.ts";
-import { resolveRoutineResultsThread, routineRunDefinition, type ResultsThreadAllocation } from "./routine-run-definition.ts";
+import { applyResultsInput, clearQueuedLent, resolveRoutineResultsThread, routineRunDefinition, type ResultsThreadAllocation } from "./routine-run-definition.ts";
 
 export type { RoutineContextAttachment, RoutineIntervalWindow, RoutineRunStatus, RoutineRunTrigger };
 export { intervalHasRestrictions } from "./routine-intervals.ts";
@@ -59,9 +58,9 @@ export interface Routine extends RoutineTroubleCode {
   name: string;
   prompt: string;
   target: RoutineTarget;
-  botId: string;
+  botId: string; /** Every bot it runs for, `botId` first, when more than one (routine-lanes.ts). */ botIds?: string[];
   groupId?: string;
-  runOn: RoutineRunOn;
+  runOn: RoutineRunOn; /** May use the person's lent computer on their own server; off unless they saved it on. */ useLentComputer?: true;
   enabled: boolean;
   schedule: RoutineSchedule;
   durationMinutes: number;
@@ -71,9 +70,7 @@ export interface Routine extends RoutineTroubleCode {
   modelSelection?: ModelSelection;
   overlap?: "skip" | "queue";
   runOnStartup?: boolean;
-  checks?: RoutineCheck[];
-  access?: RoutineAccess;
-  deliver?: RoutineDelivery;
+  checks?: RoutineCheck[]; accounts?: RoutineCheckAccounts; access?: RoutineAccess; deliver?: RoutineDelivery;
   checkedAt?: number;
   checkTrouble?: string;
   wakeAt?: number;
@@ -85,8 +82,9 @@ export interface Routine extends RoutineTroubleCode {
   weekRuns?: { ok: number; total: number };
   warning?: string;
   heldFor?: RoutineHoldCause;
-  sourceThreadId?: string;
+  sourceThreadId?: string; computer?: RoutineComputer;
   resultsThreadId?: string;
+  lastReportedThreadId?: string;
   installedPackage?: RoutinePackageStamp;
   nextRunAt: number | null;
   createdAt: number;
@@ -110,8 +108,8 @@ export interface RoutineRun extends RoutineLineCodes, RoutineOwnerMark, WakeRetr
   target: RoutineTarget;
   goalStatus?: RoutineGoalStatus;
   groupId?: string;
-  botId: string;
-  runOn: RoutineRunOn;
+  botId: string; /** Its lane's occurrence id when its routine ran for several bots (routine-lanes.ts); kept when the bots change. */ laneId?: string;
+  runOn: RoutineRunOn; /** The routine's opt-in as it stood when the run started; absent means it lends nothing. */ useLentComputer?: true;
   scheduledFor: number;
   status: RoutineRunStatus;
   manual: boolean;
@@ -134,11 +132,11 @@ export interface RoutineRun extends RoutineLineCodes, RoutineOwnerMark, WakeRetr
   /** Time spent in status `running` since its current start, added up pass by pass: what the default run limit counts (routine-bounds.ts). */
   workedMs?: number;
   triggerSource?: RoutineRunTrigger;
-  /** "app": a connected-app event started it; "wait": a wait's follow-up did (its triggerSource stays "webhook", an outside event). "google-chat": the Personal fork's local Google Chat inbound. sameConversation: its trigger keeps one conversation (routine-same-conversation.ts). */
+  /** "app": a connected-app event started it; "wait": a wait's follow-up did (its triggerSource stays "webhook", an outside event). "google-chat": the Personal fork's local Google Chat inbound. sameConversation: its trigger keeps one conversation (routine-same-conversation.ts). */ /** Security invariant: harness-set only, on the follow-up of a wait a person's own turn set (waits.ts setBy): that run is theirs, not an outside event's. */ waitSetBy?: "owner" | "person";
   eventSource?: "app" | "wait" | "google-chat"; sameConversation?: true; /** A person's own "Run now" test of its webhook started it: a usage cap treats it as a run started by hand. */ byPerson?: true;
   webhookId?: string;
   deliveryId?: string;
-  sourceThreadId?: string;
+  sourceThreadId?: string; computer?: RoutineComputer;
   resultsThreadId?: string;
   /** The chat this automation's run must work in; a gone chat skips the run instead of a new chat (routine-same-conversation.ts). */
   conversationThreadId?: string;
@@ -147,7 +145,7 @@ export interface RoutineRun extends RoutineLineCodes, RoutineOwnerMark, WakeRetr
   finishedAt?: number;
   output?: string;
   attention?: string;
-  error?: string; partial?: boolean;
+  error?: string; partial?: boolean; /** It could not use the computer the person lends because its routine isn't confirmed as theirs: said on every run, never spacing it out. */ lendingRefused?: true;
   cost?: number | null;
   denials?: string[];
   report?: RoutineRunReport;
@@ -187,9 +185,9 @@ export interface RoutineInput {
   name: string;
   prompt: string;
   target?: RoutineTarget;
-  botId: string;
+  botId: string; /** Bots it runs for, `botId` always first. Omitted on an update, they stay (a new `botId` alone takes its old bot's place); null, an empty list or a list of `botId` alone clears the others, and a list of another bot alone adds it. */ botIds?: string[] | null;
   groupId?: string | null;
-  runOn?: RoutineRunOn;
+  runOn?: RoutineRunOn; useLentComputer?: boolean;
   enabled?: boolean;
   schedule: RoutineScheduleInput;
   durationMinutes?: number;
@@ -199,10 +197,8 @@ export interface RoutineInput {
   modelSelection?: ModelSelection | null;
   overlap?: "skip" | "queue";
   runOnStartup?: boolean;
-  checks?: RoutineCheck[] | null;
-  access?: RoutineAccess | null;
-  deliver?: RoutineDelivery | null;
-  resultsThreadId?: string | null;
+  checks?: RoutineCheck[] | null; accounts?: RoutineCheckAccounts | null; access?: RoutineAccess | null; deliver?: RoutineDelivery | null;
+  resultsThreadId?: string | null; computer?: RoutineComputer | null;
 }
 
 interface RoutineFile {
@@ -218,10 +214,15 @@ interface RoutineFile {
   holds?: RoutineHoldCause[];
 }
 
+export type RoutineRequestOwner = Pick<RoutineRequestReceipt, "requestId" | "messageId" | "botId" | "threadId">;
 
-/** What a routine's checks found: items for one AI run, a sentence while an app cannot be read, and the next time they
- * have something to do on time. */
-export interface RoutineCheckResult { run?: { prompt: string; key: string }; trouble?: string; troubleCode?: string; wakeAt?: number }
+function routineRequestOwnerKey(owner: RoutineRequestOwner): string {
+  return JSON.stringify([owner.requestId, owner.messageId, owner.botId, owner.threadId]);
+}
+
+/** What a routine's checks found: items for one AI run, a sentence while an app cannot be read, the next time they
+ * have something to do on time, and the sources they read this time. */
+export interface RoutineCheckResult { run?: { prompt: string; key: string }; trouble?: string; troubleCode?: string; wakeAt?: number; read?: RoutineCheck[] }
 
 export interface RoutineChecks {
   /** Runs a routine's checks. With `hold` they may do only what needs no AI, and their items wait. */
@@ -229,7 +230,7 @@ export interface RoutineChecks {
   /** Items handed to a run that was never queued. */
   release(key: string): void;
   /** A run holding checked items ended. Called again on later changes to that run. */
-  settled(run: RoutineRun): void;
+  settled(run: RoutineRun): void; /** What these checks can find after a Cloud home's sleep (routine-due.ts); absent means "connected". */ sleepReads?(routine: Routine): SleepReads;
 }
 
 export interface RoutineManagerOptions {
@@ -237,8 +238,8 @@ export interface RoutineManagerOptions {
   now?: () => number;
   /** Every payload must be `{ kind, … }`: the server numbers and replays frames by it. */
   emit?: (payload: Record<string, unknown>) => void;
-  botState: (botId: string) => "ready" | "busy" | "missing";
-  /** Why this bot takes no runs now, in the person's words (a Starter Cloud keeps only so many bots awake); null when it does. */ pausedText?: (botId: string) => string | null; /** The person paused this bot: its runs are let go quietly, not failed into To review. */ held?: (botId: string) => boolean; /** A reached usage cap (host/usage-cap-gate.ts): `capSkip` for a scheduled occurrence, which is counted on one `missed` row per cap and period and never switches the routine off; `capText` for a run already queued. */ capSkip?: (botId: string, routineId: string) => { behind: string; resetsAt: number; words(count: number): RoutineLine } | null; capText?: (botId: string, trigger: RoutineRunTrigger) => string | null;
+  botState: (botId: string) => "ready" | "busy" | "missing"; /** The bot works on its team's computer, which every one of its turns uses. */ teamComputer?: (botId: string) => boolean;
+  /** Why this bot takes no runs now (or not `run`), in the person's words; null when it does. */ pausedText?: (botId: string, run?: RoutineRun) => string | null; /** The person paused this bot: its runs are let go quietly, not failed into To review. */ held?: (botId: string) => boolean; /** A reached usage cap (host/usage-cap-gate.ts): `capSkip` for a scheduled occurrence, which is counted on one `missed` row per cap and period and never switches the routine off; `capText` for a run already queued. */ capSkip?: (botId: string, routineId: string) => { behind: string; resetsAt: number; words(count: number): RoutineLine } | null; capText?: (botId: string, trigger: RoutineRunTrigger) => string | null;
   goalState?: (groupId: string | undefined, coordinatorBotId: string) => "ready" | "busy" | "missing";
   createTask: (botId: string, title: string, run?: RoutineRun) => { threadId: string } | null;
   /** Where a queued run joins the conversation it works in. `false` refuses the run entirely: it fails with the
@@ -246,8 +247,10 @@ export interface RoutineManagerOptions {
   joinConversation?: (run: RoutineRun) => string | null | false;
   createGoalTask?: (groupId: string, title: string) => { threadId: string } | null;
   isResultsThread?: (botId: string, threadId: string) => boolean;
-  resolveResultsThread?: (routine: Routine, forceNew: boolean) => { threadId: string; main?: true } | undefined;
-  eventResultsThread?: (event: { webhookId: string; webhookName: string; botId: string }) => string | undefined;
+  rememberReportedThread?: boolean;
+  rememberEventReport?: (run: RoutineRun, threadId: string) => void;
+  resolveResultsThread?: (routine: Routine, forceNew: boolean) => { threadId: string; main?: true; previous?: true } | undefined;
+  eventResultsThread?: (event: { webhookId: string; webhookName: string; botId: string; eventSource?: "app" | "wait" | "google-chat"; waitSetBy?: "owner" | "person" }) => string | undefined;
   frozenResultsThread?: (botId: string, threadId: string) => boolean;
   discardResultsThread?: (botId: string, threadId: string) => void;
   startTurn: (
@@ -280,7 +283,7 @@ export interface RoutineManagerOptions {
   onRunDeferred?: (run: RoutineRun, alert?: RoutineAlert) => void;
   /** A run a restart cut off, before it starts again or fails: its old turn's work must not resume as well. */
   onRunCut?: (run: RoutineRun) => void;
-  hasPendingDelegations?: (threadId: string) => boolean; /** Why a run that ended well in this thread must say a hand-off was refused, once; null when none was. */ refusedHandoff?: (threadId: string) => string | null;
+  hasPendingDelegations?: (threadId: string) => boolean; /** What a run a restart cut ends with in place of starting again, or null (memory-freeze-restart.ts). */ restartCut?: (threadId: string, startedAt: number | undefined) => string | null; /** Why a run that ended well in this thread must fail instead (a hand-off refused, the lent computer refused), once; null when nothing was. */ refusedHandoff?: (threadId: string) => string | RefusedRunLine | null;
   /** The turn in this thread is a routine's own, not one a person started there while its run waits on teammates. */
   routineTurn?: (threadId: string) => boolean; /** The thread's latest turn is one a person started there by typing (false when not known, e.g. after a restart). */ personTurn?: (threadId: string) => boolean;
   /** When an engine's usage limit resets (epoch ms), or null while that is not known. */
@@ -311,6 +314,13 @@ const WAKE_HORIZON_MS = 60 * 60_000;
 export const ROUTINE_RESTARTED = "OpenMausBot restarted while this routine was running";
 const MAX_RUNS = 2_000;
 const earliest = (...times: Array<number | null>): number | null => times.reduce<number | null>((first, at) => at === null ? first : first === null ? at : Math.min(first, at), null);
+function cloneRun(run: RoutineRun): RoutineRun {
+  return {
+    ...run,
+    attachments: cloneAttachments(run.attachments),
+    denials: run.denials ? [...run.denials] : undefined,
+  };
+}
 export class RoutineManager {
   private readonly file: string; private readonly disk: OwnedFile;
   private readonly now: () => number;
@@ -360,13 +370,13 @@ export class RoutineManager {
     const cut = settleRestored(this.routines, this.runs, this.ledger.restoredThrough, this.now(), (routine, past) => this.advancePastOccurrence(routine, past, past)).map(cloneRun); this.ledger.restoredThrough = null;
     let restarts = 0;
     for (const run of this.runs.filter((candidate) => candidate.status === "running" || candidate.status === "waiting")) {
-      settleAsk(run, undefined, this.now());
+      const turnRan = run.status === "running"; settleAsk(run, undefined, this.now());
       if (run.threadId && run.target === "bot" && this.options.hasPendingDelegations?.(run.threadId) === true) {
         this.wait(run, ROUTINE_HANDOFF_WAIT);
         continue;
-      }
-      if (!requeueOnce(run, "restarted", ROUTINE_RESTARTED, this.now(), restartRetryAt(this.now(), restarts++, this.ledger.retryAfterBoot(run)))) {
-        Object.assign(run, { status: "failed", error: ROUTINE_RESTARTED, attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>);
+      } const froze = run.threadId && turnRan ? this.options.restartCut?.(run.threadId, run.startedAt) ?? null : null; // A run waiting on hand-offs keeps waiting; one whose turn ran through a memory freeze ends.
+      if (froze !== null || !requeueOnce(run, "restarted", ROUTINE_RESTARTED, this.now(), restartRetryAt(this.now(), restarts++, this.ledger.retryAfterBoot(run)))) {
+        Object.assign(run, { status: "failed", error: froze ?? ROUTINE_RESTARTED, attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>);
         if (run.target === "room-goal") run.goalStatus = "failed";
       }
       cut.push(cloneRun(run));
@@ -374,7 +384,7 @@ export class RoutineManager {
     const look = !this.noStartOffsChecked && this.options.moveFrozen?.() !== true;
     const back = look ? turnBackOn(this.routines, this.runs, this.holds[0], this.now(), (schedule, now) => this.initialOccurrence(schedule, now)) : [];
     // The look is noted with the next save: reading a file in which nothing changes writes nothing.
-    if (look) { this.noStartOffsChecked = true; this.turnedBackOn = back.filter((routine) => routine.enabled); } this.ledger.observe(this.routines, this.runs, false)();
+    if (look) { this.noStartOffsChecked = true; this.turnedBackOn = back.filter((routine) => routine.enabled); } this.ledger.observe(this.routines, this.runs.map(occurrenceRow), false)();
     if (cut.length > 0 || back.length > 0) this.saveLater();
     for (const run of cut) {
       if (run.threadId) this.options.onRunCut?.(run);
@@ -387,9 +397,13 @@ export class RoutineManager {
   /** Files every saved routine and run names, unloaded rows too; null while routines.json is unreadable or a row's attachments are malformed, so nothing can clear them. */
   attachmentPaths(): string[] | null { return this.unreadable || this.malformedAttachments ? null : attachmentPathsOf([...this.routines, ...this.unloadedRoutines, ...this.runs]); }
 
-  listRoutines(): Routine[] {
-    return this.routines.map(routine => this.routineWithHealth(routine));
-  }
+  /** Every routine with its health (server/routine-list.ts): the runs are read once, not once per routine. */
+  listRoutines(): Routine[] { return routinesWithHealth(this.routines, this.runs, () => this.now()); }
+  /** One routine as the list gives it, a copy with its health, without the others worked out: by id, or the first that passes a test put to it as it is held (which reads only what the routine itself says). */
+  routineById(id: string): Routine | undefined { return this.routineWhere(held => held.id === id); }
+  routineWhere(test: (held: Readonly<Routine>) => boolean): Routine | undefined { const held = this.routines.find(test); return held && this.routineWithHealth(held); }
+  /** The routine as it is held now, for a look made once per message: no health worked out and no copy made, so it is only read. */
+  routineHeld(id: string): Readonly<Routine> | undefined { return this.routines.find(candidate => candidate.id === id); }
 
   clearFrozenResultsThreads(): void {
     if (!this.frozenPending) return;
@@ -401,14 +415,7 @@ export class RoutineManager {
     this.saveLater();
   }
 
-  private routineWithHealth(routine: Routine): Routine {
-    const outcomes = outcomesNewestFirst(this.runs, routine.id);
-    const success = outcomes.findIndex(run => run.status === "completed");
-    const failures = success < 0 ? outcomes.length : success;
-    const { installedPackage: _installedPackage, ...visible } = cloneRoutine(routine);
-    const warning = routineHostWarning(routine), week = weekRuns(this.runs, routine.id, this.now()), spaced = noStartSpacing(routine, this.runs);
-    return { ...visible, ...(failures ? { failureStreak: failures } : {}), ...(spaced ? { noStartStreak: spaced.streak } : {}), ...(week ? { weekRuns: week } : {}), ...(warning ? { warning } : {}) };
-  }
+  private routineWithHealth(routine: Routine): Routine { return routineWithHealth(routine, this.runs, () => this.now()); }
 
   packageStamps(): Array<{ routineId: string; botId: string; enabled: boolean; stamp: RoutinePackageStamp }> {
     return this.routines.flatMap((routine) => routine.installedPackage
@@ -433,7 +440,7 @@ export class RoutineManager {
   /** The health report's `schedule` section (routine-schedule-report.ts), from the ledger as it is now. */
   scheduleReport(): ScheduleSection {
     const next = this.unreadable ? [] : this.routines.filter((routine) => routine.enabled && !routine.checks && routine.nextRunAt != null && this.targetState(routine) !== "missing")
-      .map((routine) => ({ at: routine.nextRunAt!, paused: routine.target !== "room-goal" && Boolean(this.options.pausedText?.(routine.botId)) }));
+      .map((routine) => ({ at: routine.nextRunAt!, paused: routine.target !== "room-goal" && lanesPaused(routine, this.options.pausedText) }));
     return scheduleSection({ seq: this.ledger.sequence(this.unreadable), unreadable: this.unreadable || this.ledger.degraded, slowStops: this.slowStops.count, next, records: this.ledger.ledger.all(), boot: this.ledger.counts, now: this.now() });
   }
   /** A routine's scheduled occurrences as the ledger holds them, newest first: ids, times, counts and fixed words. */
@@ -441,11 +448,11 @@ export class RoutineManager {
   /** Routines an earlier version had switched off that this start turned back on, handed over once, for a line to their bots. */
   takeTurnedBackOn(): Routine[] { return this.turnedBackOn.splice(0).map(cloneRoutine); }
   /** Each routine with the next run it will really make: one whose runs are spaced out is not due for the occurrences it skips. */
-  private planned(routines: readonly Routine[]): Routine[] { return routines.map((routine) => routine.checks || runsOnce(routine.schedule) ? routine : afterRunSpacing(routine, this.runs, this.now(), nextOccurrence)); }
+  private planned(routines: readonly Routine[], paused?: (botId: string) => unknown): Routine[] { return routines.map((routine) => routine.checks || runsOnce(routine.schedule) ? routine : earliestLanePlan(routine, this.runs, (runs) => afterRunSpacing(routine, runs, this.now(), nextOccurrence), routine.target === "room-goal" ? undefined : paused)); }
   wakeHold(horizonMs = WAKE_HORIZON_MS) { return wakeHoldOf(this.planned(this.routines), this.runs, this.now(), horizonMs); }
   /** A Cloud home's sleep check (server/routine-due.ts). */
   hasActiveRuns(): boolean { return activeRunsOf(this.runs, this.now()); }
-  nextDueAt(): number | null { return nextDueOf(this.planned(this.routines.filter((routine) => routine.target === "room-goal" || !this.options.pausedText?.(routine.botId))), this.runs, this.now()); }
+  nextDueAt(): number | null { return nextDueOf(this.planned(this.routines.filter((routine) => routine.target === "room-goal" || !lanesPaused(routine, this.options.pausedText)), this.options.pausedText), this.runs, this.now(), (routine) => this.options.checks?.sleepReads?.(routine) ?? "connected"); }
 
   listRuns(from?: number, to?: number): RoutineRun[] {
     return this.runs
@@ -453,6 +460,8 @@ export class RoutineManager {
       .sort((a, b) => b.scheduledFor - a.scheduledFor)
       .map(cloneRun);
   }
+  /** The run `listRuns()` lists first under this id, a copy as it gives, without every run sorted and copied to find it. */
+  runById(id: string): RoutineRun | undefined { const run = runHeldById(this.runs, id); return run && cloneRun(run); }
 
   activeRunForBot(botId: string): RoutineRun | null {
     const run = this.runs.find(
@@ -531,6 +540,15 @@ export class RoutineManager {
   noteReport(id: string, report: RoutineRunReport | undefined): RoutineRun | null {
     const run = this.runs.find((candidate) => candidate.id === id);
     if (!run) return null;
+    const newPost = report?.state === "posted" && !(run.report?.state === "posted" && run.report.messageId === report.messageId);
+    if (newPost && run.webhookId && run.eventSource !== "wait") this.options.rememberEventReport?.(run, report.threadId);
+    if (newPost && this.options.rememberReportedThread && !run.webhookId) {
+      const routine = this.routines.find((candidate) => candidate.id === run.routineId && candidate.botId === run.botId && candidate.target === "bot");
+      if (routine && routine.lastReportedThreadId !== report.threadId) {
+        routine.lastReportedThreadId = report.threadId;
+        this.emitRoutine(routine);
+      }
+    }
     if (report) run.report = report;
     else delete run.report;
     this.saveLater();
@@ -551,7 +569,7 @@ export class RoutineManager {
     const at = this.now();
     const clean = sanitizeInput(input, at);
     clean.schedule = this.timedSchedule(clean.schedule);
-    if (this.targetState(clean) === "missing") throw new Error(this.missingTargetMessage(clean.target));
+    if (routineBots(clean).some((botId) => this.targetState({ ...clean, botId }) === "missing")) throw new Error(this.missingTargetMessage(clean.target)); for (const botId of routineBots(clean)) refuseKeptComputer({ ...clean, botId }, this.options.teamComputer);
     const nextRunAt = clean.enabled ? this.initialOccurrence(clean.schedule, at) : null;
     if (clean.schedule.type === "interval" && clean.enabled && nextRunAt === null) {
       throw new Error("This interval has no future runs. Choose a later end date or turn it off.");
@@ -559,13 +577,14 @@ export class RoutineManager {
     const routine: Routine = {
       id: randomUUID(),
       ...clean,
+      ...(request ? { useLentComputer: undefined } : {}),
       // Only a confirmed chat card supplies `request`: the calendar API cannot pick an arbitrary transcript.
       sourceThreadId: request?.threadId,
       nextRunAt,
       createdAt: at,
       updatedAt: at,
     };
-    const discardResults = this.applyResultsInput(routine, input.resultsThreadId);
+    const discardResults = applyResultsInput(this.options, routine, input.resultsThreadId);
     this.commitMutation(() => {
       this.routines.unshift(routine);
       if (request) this.rememberRoutineRequest(request, routine.id, at);
@@ -597,9 +616,9 @@ export class RoutineManager {
       name: patch.name ?? routine.name,
       prompt: patch.prompt ?? routine.prompt,
       target: patch.target ?? routine.target,
-      botId: patch.botId ?? routine.botId,
+      botId: patch.botId ?? routine.botId, botIds: updatedRoutineBots(routine, patch),
       groupId: Object.hasOwn(patch, "groupId") ? patch.groupId : routine.groupId,
-      runOn: patch.runOn ?? routine.runOn,
+      runOn: patch.runOn ?? routine.runOn, useLentComputer: Object.hasOwn(patch, "useLentComputer") && !request ? patch.useLentComputer : routine.useLentComputer, // Security: a chat card never changes it.
       enabled: patch.enabled ?? routine.enabled,
       schedule: patch.schedule ? mergeScheduleUpdate(routine.schedule, patch.schedule) : routine.schedule,
       durationMinutes: patch.durationMinutes ?? routine.durationMinutes,
@@ -609,12 +628,12 @@ export class RoutineManager {
       modelSelection: Object.hasOwn(patch, "modelSelection") ? patch.modelSelection : routine.modelSelection,
       overlap: Object.hasOwn(patch, "overlap") ? patch.overlap : routine.overlap,
       runOnStartup: patch.runOnStartup ?? routine.runOnStartup,
-      checks: Object.hasOwn(patch, "checks") ? patch.checks : routine.checks,
+      checks: Object.hasOwn(patch, "checks") ? patch.checks : routine.checks, accounts: Object.hasOwn(patch, "accounts") ? patch.accounts : routine.accounts,
       access: Object.hasOwn(patch, "access") ? patch.access : routine.access,
-      deliver: Object.hasOwn(patch, "deliver") ? patch.deliver : routine.deliver,
+      deliver: Object.hasOwn(patch, "deliver") ? patch.deliver : routine.deliver, computer: Object.hasOwn(patch, "computer") ? patch.computer : routine.computer,
     }, now);
     clean.schedule = this.timedSchedule(clean.schedule, routine.id);
-    if (this.targetState(clean) === "missing") throw new Error(this.missingTargetMessage(clean.target));
+    if (routineBots(clean).some((botId) => this.targetState({ ...clean, botId }) === "missing")) throw new Error(this.missingTargetMessage(clean.target)); if (patch.computer || clean.botId !== routine.botId || patch.botIds) for (const botId of routineBots(clean)) refuseKeptComputer({ ...clean, botId }, this.options.teamComputer);
     const scheduleChanged = JSON.stringify(clean.schedule) !== JSON.stringify(routine.schedule);
     const enabledChanged = clean.enabled !== routine.enabled;
     if (enabledChanged && clean.enabled && clean.schedule.type === "once" && clean.schedule.at <= now) throw new RoutineScheduleError("Its time has passed. Edit it to pick a new time.");
@@ -626,9 +645,10 @@ export class RoutineManager {
     }
     const destination = { ...routine, ...clean };
     if (destination.botId !== routine.botId) delete destination.resultsThreadId;
-    const discardResults = this.applyResultsInput(destination, patch.resultsThreadId);
-    let stopped: ReturnType<typeof cancelUnfinishedRuns> | undefined;
+    const discardResults = applyResultsInput(this.options, destination, patch.resultsThreadId);
+    let stopped: ReturnType<typeof cancelUnfinishedRuns> | undefined, clearedLent: RoutineRun[] = [];
     this.commitMutation(() => {
+      if (routine.botId !== clean.botId || routine.target !== clean.target) delete routine.lastReportedThreadId;
       Object.assign(routine, clean, {
         resultsThreadId: destination.resultsThreadId,
         nextRunAt,
@@ -636,7 +656,7 @@ export class RoutineManager {
         updatedAt: Math.max(now, routine.updatedAt + 1),
       });
       if (patch.enabled !== undefined) delete routine.heldFor;
-      for (const key of ["continuity", "sameConversation", "modelSelection", "overlap", "runOnStartup", "access", "deliver"] as const) if (!clean[key]) delete routine[key];
+      for (const key of ["botIds", "continuity", "sameConversation", "modelSelection", "overlap", "runOnStartup", "accounts", "access", "deliver", "computer", "useLentComputer"] as const) if (!clean[key]) delete routine[key]; const noLent = routine.sourceThreadId !== undefined || routine.installedPackage !== undefined; if (noLent) delete routine.useLentComputer; if (clean.useLentComputer !== true || !clean.enabled || noLent) clearedLent = clearQueuedLent(this.runs, routine.id);
       if (!clean.checks) for (const key of ["checks", "checkedAt", "checkTrouble", "checkTroubleCode", "wakeAt"] as const) delete routine[key];
       if (Object.hasOwn(patch, "timeoutMinutes") && patch.timeoutMinutes == null) {
         delete routine.timeoutMinutes;
@@ -644,7 +664,7 @@ export class RoutineManager {
       if (patch.enabled === false) stopped = cancelUnfinishedRuns(this.runs, routine.id, this.now(), "paused");
       if (request) this.rememberRoutineRequest(request, routine.id, now);
     }, discardResults);
-    for (const run of stopped?.cancelled ?? []) this.emitRun(run);
+    for (const run of stopped?.cancelled ?? []) this.emitRun(run); for (const run of clearedLent) if (run.status === "queued") this.emitRun(run);
     interruptRunTurns(stopped?.waited ?? [], this.options);
     this.emitRoutine(routine);
     return this.routineWithHealth(routine);
@@ -676,6 +696,7 @@ export class RoutineManager {
   /** A deleted bot's schedules go with it, or with `routineId` that one only (one person's alone, gone as they leave a team): each is removed, its unfinished runs stop, and its run history is dropped. */
   removeForBot(botId: string, routineId?: string) {
     for (const routine of this.routines.filter((candidate) => candidate.botId === botId && (routineId === undefined || candidate.id === routineId))) this.remove(routine.id);
+    const dropped = routineId === undefined ? this.routines.filter((routine) => routine.botId !== botId && routine.botIds?.includes(botId)) : []; if (dropped.length) { this.commitMutation(() => dropRoutineBot(dropped, botId)); for (const routine of dropped) this.emitRoutine(routine); }
     for (const run of this.runs) {
       if (run.botId !== botId || (routineId !== undefined && run.routineId !== routineId) || !["queued", "running", "waiting"].includes(run.status)) continue;
       run.status = "cancelled";
@@ -733,15 +754,15 @@ export class RoutineManager {
     const routine = this.routines.find((r) => r.id === id);
     if (!routine) return null;
     let run!: RoutineRun;
-    const allocations: ResultsThreadAllocation[] = [];
+    const allocations: ResultsThreadAllocation[] = [], others: RoutineRun[] = [];
     const previousDestination = routine.resultsThreadId;
     this.commitMutation(() => {
-      run = this.newRun(routine, this.now(), true, allocations, request?.threadId ?? routine.sourceThreadId);
+      run = this.newRun(routine, this.now(), true, allocations, request?.threadId ?? routine.sourceThreadId); for (const botId of routineBots(routine).slice(1)) others.push(this.newRun(routine, this.now(), true, allocations, undefined, botId));
       if (request) run.sourceThreadId = request.threadId;
       if (request) this.rememberRoutineRequest(request, run.id, this.now());
     }, () => this.discardResultsThreads(allocations));
     if (routine.resultsThreadId !== previousDestination) this.emitRoutine(routine);
-    this.emitRun(run);
+    for (const one of [run, ...others]) this.emitRun(one);
     queueMicrotask(() => this.tickInBackground());
     return cloneRun(run);
   }
@@ -758,7 +779,7 @@ export class RoutineManager {
 
   enqueueWebhook(input: {
     webhookId: string; webhookName: string; prompt: string; botId: string; runOn: RoutineRunOn; deliveryId: string; receivedAt: number;
-    eventSource?: "app" | "wait" | "google-chat"; sameConversation?: boolean; byPerson?: boolean;
+    eventSource?: "app" | "wait" | "google-chat"; waitSetBy?: "owner" | "person"; sameConversation?: boolean; byPerson?: boolean;
     /** Where the run reports, instead of the event's own results chat. */
     resultsThreadId?: string;
     /** The chat this run must work in; a gone chat skips the run instead of creating one. */
@@ -775,7 +796,7 @@ export class RoutineManager {
       botId: input.botId, runOn: input.runOn, scheduledFor: input.receivedAt, status: "queued", manual: false,
       triggerSource: "webhook", webhookId: input.webhookId, deliveryId: input.deliveryId, attachments: [], createdAt: this.now(),
       // A pinned run reports in its pinned chat, so no results chat is opened for it.
-      resultsThreadId: input.conversationThreadId ? input.resultsThreadId : (input.resultsThreadId ?? this.options.eventResultsThread?.(input)), ...(input.eventSource ? { eventSource: input.eventSource } : {}), ...(input.sameConversation ? { sameConversation: true } : {}), ...(input.conversationThreadId ? { conversationThreadId: input.conversationThreadId } : {}), ...(input.byPerson ? { byPerson: true } : {}),
+      resultsThreadId: input.conversationThreadId ? input.resultsThreadId : (input.resultsThreadId ?? this.options.eventResultsThread?.(input)), ...(input.eventSource ? { eventSource: input.eventSource } : {}), ...(input.eventSource === "wait" && input.waitSetBy ? { waitSetBy: input.waitSetBy } : {}), ...(input.sameConversation ? { sameConversation: true } : {}), ...(input.conversationThreadId ? { conversationThreadId: input.conversationThreadId } : {}), ...(input.byPerson ? { byPerson: true } : {}),
     };
     this.commitEvent(run, input.deliveryId, () => { this.runs.push(run); });
     return cloneRun(run);
@@ -784,12 +805,13 @@ export class RoutineManager {
   /** Adds an outside event to its trigger's run that has not started yet, so a burst becomes one run. Null when there
    *  is no such run with the same conversation setting, or `merge` declines (the run is full). A pinned conversation
    *  only merges into runs pinned to the same chat. */
-  mergeIntoQueuedRun(webhookId: string, deliveryId: string, sameConversation: boolean, conversationThreadId: string | undefined, merge: (prompt: string) => string | null): { id: string } | null {
+  mergeIntoQueuedRun(webhookId: string, deliveryId: string, sameConversation: boolean, merge: (prompt: string) => string | null, resultsThreadId?: string, conversationThreadId?: string): { id: string } | null {
     this.assertWritable();
     const existing = this.webhookRunReceipt(webhookId, deliveryId);
     if (existing) return existing;
     const run = this.runs.findLast((candidate) => candidate.webhookId === webhookId && candidate.status === "queued" && !candidate.threadId
-      && (candidate.sameConversation === true) === sameConversation && candidate.conversationThreadId === conversationThreadId);
+      && (candidate.sameConversation === true) === sameConversation && (!resultsThreadId || candidate.resultsThreadId === resultsThreadId)
+      && candidate.conversationThreadId === conversationThreadId);
     const merged = run?.prompt === undefined ? null : merge(run.prompt);
     if (!run || merged === null) return null;
     const before = run.prompt;
@@ -976,18 +998,18 @@ export class RoutineManager {
     const flagged = this.routines.filter((routine) =>
       routine.enabled && routine.runOnStartup && routine.schedule.type !== "once" &&
       (routine.schedule.type !== "interval" || routine.schedule.endsAt === undefined || now <= routine.schedule.endsAt));
+    const free = new Map(flagged.map((routine) => [routine.id, freeLaneBots(routine, this.runs)]));
     const marked = flagged.filter((routine) =>
-      !(routine.nextRunAt != null && routine.nextRunAt <= now && now - routine.nextRunAt <= CATCH_UP_MS) &&
-      !this.runs.some((run) => run.routineId === routine.id && ["queued", "running", "waiting"].includes(run.status)));
+      !(routine.nextRunAt != null && routine.nextRunAt <= now && now - routine.nextRunAt <= CATCH_UP_MS) && free.get(routine.id)!.length > 0);
     if (marked.length === 0 && launchId === undefined) return true;
     const previousLaunchId = this.startupLaunchId, decision = startupDecision(launchId, previousLaunchId, now), runs: RoutineRun[] = [], allocations: ResultsThreadAllocation[] = [];
     try {
       this.commitMutation(() => {
         if (decision.run && decision.marker !== undefined) this.startupLaunchId = decision.marker;
         for (const routine of marked) {
-          const startup = () => Object.assign(this.newRun(routine, now, false, allocations), { triggerSource: "startup" as const });
+          const startup = (botId = routine.botId) => Object.assign(this.newRun(routine, now, false, allocations, undefined, botId), { triggerSource: "startup" as const });
           if (!decision.run) { runs.push(recordSkip(this.runs, startup, { behind: decision.behind(routine.id), why: "routines.server.part.restartedSoon" }, now, now).row); continue; }
-          runs.push(startup());
+          for (const botId of free.get(routine.id)!) runs.push(startup(botId));
           if (routine.nextRunAt != null && routine.nextRunAt <= now) this.advancePastOccurrence(routine, now, routine.nextRunAt);
         }
       }, () => {
@@ -1006,6 +1028,9 @@ export class RoutineManager {
   async tick(): Promise<void> {
     if (this.closing || this.ticking) return;
     this.ticking = true;
+    // A queued run's wait crosses its next minute each pass it is seen so; those marks ride the pass's next whole write, together, not one per run (server/save-batch.ts).
+    let batched = false;
+    const openSaves = () => { if (!batched) { beginSaves(); batched = true; } }, closeSaves = () => { if (batched) { endSaves(); batched = false; } };
     try {
       const now = this.now(); this.gate.sweep((id) => this.runs.some((run) => run.id === id && run.status === "queued"));
       if (this.unreadable) {
@@ -1031,8 +1056,8 @@ export class RoutineManager {
       }
       const dueRoutines = this.routines.filter(isDue);
       const scheduledRuns: RoutineRun[] = [], countedSkips: RoutineRun[] = []; let lateStarts = 0;
-      const allocations: ResultsThreadAllocation[] = [];
-      const checks: Array<{ id: string; hold?: CheckHold }> = [];
+      const allocations: ResultsThreadAllocation[] = [], checks: Array<{ id: string; hold?: CheckHold }> = [];
+      openSaves();
       if (dueRoutines.length > 0) {
         this.commitMutation(() => {
           for (const routine of dueRoutines) {
@@ -1043,24 +1068,23 @@ export class RoutineManager {
               delete routine.wakeAt;
               continue;
             }
-            const plan = planOccurrence(routine, now, this.options.home?.cloud === true, this.passedAt >= routine.nextRunAt!), scheduledFor = plan.scheduledFor;
-            if (this.ledger.decided(routine.id, scheduledFor)) { this.advancePastOccurrence(routine, now, plan.through); continue; }
-            const once = runsOnce(routine.schedule), blocker = once ? undefined : blockingRun(this.runs, routine.id), spaced = once ? null : runSpacing(routine, this.runs);
-            const scheduledQueued = this.runs.some(run => run.routineId === routine.id && run.status === "queued" &&
-              (run.triggerSource ?? (run.manual ? "manual" : "schedule")) === "schedule");
-            const capped = routine.target !== "room-goal" && this.options.pausedText?.(routine.botId) ? null : this.options.capSkip?.(routine.botId, routine.id);
-            const skipFor = capped ?? (blocker && !(routine.overlap === "queue" && !scheduledQueued) ? { behind: blocker.run.id, why: blocker.why, waitingSince: blocker.waitingSince }
-              : spaced && spaced.until > now ? { behind: spaced.behind, why: spaced.why } : undefined);
-            if (!skipFor) {
-              if (plan.older) countedSkips.push(Object.assign(this.newRun(routine, plan.older.scheduledFor, false, allocations), plan.older.fields));
-              scheduledRuns.push(Object.assign(this.newRun(routine, scheduledFor, false, allocations), plan.fields, plan.late ? staggered(now, lateStarts++) : {}));
-            } else {
-              const skip = recordSkip(this.runs, () => this.newRun(routine, plan.through, false, allocations), skipFor, plan.through, now, plan.count > 1 ? { count: plan.count - 1, scheduledFor: plan.first } : undefined);
-              (skip.tell ? scheduledRuns : countedSkips).push(skip.row);
-              if (!capped) { routine.skippedRuns = Math.min(Number.MAX_SAFE_INTEGER, (routine.skippedRuns ?? 0) + plan.count); routine.lastSkippedAt = plan.through; }
-              else if (once) { if (routine.schedule.type === "once") routine.schedule = { type: "once", at: capped.resetsAt }; routine.nextRunAt = capped.resetsAt; continue; } // a capped once-only run is not used up: it runs when the cap resets
-            }
-            this.advancePastOccurrence(routine, now, plan.through);
+            const plan = planOccurrence(routine, now, this.options.home?.cloud === true, this.passedAt >= routine.nextRunAt!), scheduledFor = plan.scheduledFor, once = runsOnce(routine.schedule); let counted = false, lanes = 0; const capResets: number[] = [];
+            for (const botId of routineBots(routine)) { const runs = this.runs.filter((run) => onLane(run, routine, botId)); if (this.ledger.decided(occurrenceRoutineId(routine, routine.id, botId), scheduledFor)) continue; lanes++;
+              const blocker = once ? undefined : blockingRun(runs, routine.id), spaced = once ? null : runSpacing(routine, runs);
+              const scheduledQueued = runs.some(run => run.routineId === routine.id && run.status === "queued" && (run.triggerSource ?? (run.manual ? "manual" : "schedule")) === "schedule");
+              const capped = routine.target !== "room-goal" && this.options.pausedText?.(botId) ? null : this.options.capSkip?.(botId, routine.id);
+              const skipFor = capped ?? (blocker && !(routine.overlap === "queue" && !scheduledQueued) ? { behind: blocker.run.id, why: blocker.why, waitingSince: blocker.waitingSince }
+                : spaced && spaced.until > now ? { behind: spaced.behind, why: spaced.why } : undefined);
+              if (!skipFor) {
+                if (plan.older) countedSkips.push(Object.assign(this.newRun(routine, plan.older.scheduledFor, false, allocations, undefined, botId), plan.older.fields));
+                scheduledRuns.push(Object.assign(this.newRun(routine, scheduledFor, false, allocations, undefined, botId), plan.fields, plan.late ? staggered(now, lateStarts++) : {}));
+              } else {
+                const skip = recordSkip(runs, () => this.newRun(routine, plan.through, false, allocations, undefined, botId), skipFor, plan.through, now, plan.count > 1 ? { count: plan.count - 1, scheduledFor: plan.first } : undefined);
+                (skip.tell ? scheduledRuns : countedSkips).push(skip.row);
+                if (!capped) { if (!counted) { routine.skippedRuns = Math.min(Number.MAX_SAFE_INTEGER, (routine.skippedRuns ?? 0) + plan.count); routine.lastSkippedAt = plan.through; counted = true; } }
+                else if (once) capResets.push(capped.resetsAt); // a once-only run every bot was capped for is not used up: it runs when the caps reset
+              }
+            } const at = once && capResets.length > 0 && capResets.length === lanes ? Math.max(...capResets) : null; if (at === null) this.advancePastOccurrence(routine, now, plan.through); else { if (routine.schedule.type === "once") routine.schedule = { type: "once", at }; routine.nextRunAt = at; }
           }
         }, () => this.discardResultsThreads(allocations));
       }
@@ -1077,7 +1101,7 @@ export class RoutineManager {
       // Oldest first, by id: a rollback across awaits can replace the run objects, and the array with them.
       let indexed: RoutineRun[] | null = null, byId = new Map<string, RoutineRun>();
       for (const id of this.runs.map((run) => run.id)) {
-        if (this.closing) return;
+        if (this.closing) return; openSaves();
         if (indexed !== this.runs) [indexed, byId] = [this.runs, new Map(this.runs.map((run) => [run.id, run]))];
         const run = byId.get(id);
         if (!run || run.status !== "queued" || (run.retryAt ?? 0) > now) continue;
@@ -1088,9 +1112,9 @@ export class RoutineManager {
         if (definition?.schedule.type === "interval") {
           const latest = latestIntervalOccurrence(definition.schedule, now);
           if (latest !== null && latest > run.scheduledFor) {
+            // A stamp the app is shown is on disk when it is shown (reporting persists cards): these stamps save at once, not with the pass's waiting marks.
             run.scheduledFor = latest;
-            this.saveLater();
-            this.emitRun(run);
+            this.save(); this.emitRun(run);
           }
           const requiresCurrentDayOccurrence =
             definition.schedule.weekdays !== undefined || definition.schedule.window !== undefined;
@@ -1108,21 +1132,18 @@ export class RoutineManager {
           this.runChecks(checked.id, checkHold(this.runs, checked.id, now, run.id), run.id).catch((error) => console.error(`routines: the checks of ${checked.id} failed`, error));
           continue;
         }
-        const sameRoutineWorking = (triggerSource === "schedule" || run.sameConversation || run.conversationThreadId) && this.runs.some(other =>
-          other.id !== run.id && other.routineId === run.routineId && ["running", "waiting"].includes(other.status));
-        const held = sameRoutineWorking || this.runs.some((other) => other.routineId === run.routineId && this.slowStops.holds(other.threadId));
+        const owner = this.routines.find((routine) => routine.id === run.routineId), mine = (other: RoutineRun) => owner ? onLane(other, owner, run.botId) : other.routineId === run.routineId, held = (triggerSource === "schedule" || run.sameConversation || run.conversationThreadId) && this.runs.some(other =>
+          other.id !== run.id && mine(other) && (["running", "waiting"].includes(other.status) || this.options.turnLive?.(other) === true)) ||
+          this.runs.some((other) => mine(other) && this.slowStops.holds(other.threadId));
         const state = held ? "busy" : this.targetState(run);
         if (state === "busy") {
           if (run.deferredAt == null) {
             run.deferredAt = now;
-            this.saveLater();
-            this.emitRun(run);
+            this.save(); this.emitRun(run);
           }
           if (run.deferredNoticeAt == null && !run.checkKey && now - run.deferredAt >= ROUTINE_DEFERRAL_NOTICE_MS) {
             run.deferredNoticeAt = now;
-            this.saveLater();
-            this.emitRun(run);
-            this.options.onRunDeferred?.(cloneRun(run));
+            this.save(); this.emitRun(run); this.options.onRunDeferred?.(cloneRun(run));
           }
           const busy = busyWait(run, this.clock, triggerSource === "schedule" && !held && run.checkKey === undefined, now);
           if (busy.missed) this.failRun(Object.assign(run, busy.missed.codes), busy.missed.text, "missed");
@@ -1130,9 +1151,9 @@ export class RoutineManager {
           continue;
         }
         if (state === "missing") { this.failRun(run, this.missingTargetMessage(run.target)); continue; }
-        const paused = run.target === "room-goal" ? null : this.options.pausedText?.(run.botId);
-        if (!this.ledger.ready(run)) continue; if (this.ledger.startedElsewhere(run)) { const line = codedLine("error", "routines.server.duplicate"); Object.assign(run, line.codes); void this.cancelRun(run.id, line.text); continue; }
-        if (paused) { if (triggerSource !== "manual" && this.options.held?.(run.botId)) void this.cancelRun(run.id, paused); else this.failRun(run, paused); continue; } const startedBy = run.byPerson ? "manual" : triggerSource, capped = this.options.capText?.(run.botId, startedBy); if (capped) { if (startedBy === "manual") this.failRun(run, capped); else void this.cancelRun(run.id, capped); continue; } const gated = triggerSource === "manual" ? false : this.gate.hold(run); if (gated === true) { if (this.options.preparing && run.attention !== this.options.preparing) { run.attention = this.options.preparing; this.emitRun(run); } continue; } if (gated) { const again = wakeRetry(run, gated, definition, this.now()); if (again === true) { this.saveLater(); this.emitRun(run); } else this.failRun(run, again); continue; }
+        const paused = run.target === "room-goal" ? null : this.options.pausedText?.(run.botId, run);
+        if (!this.ledger.ready(run)) continue; if (this.ledger.startedElsewhere(occurrenceRow(run))) { const line = codedLine("error", "routines.server.duplicate"); Object.assign(run, line.codes); void this.cancelRun(run.id, line.text); continue; }
+        if (paused) { if (triggerSource !== "manual" && this.options.held?.(run.botId)) void this.cancelRun(run.id, paused); else this.failRun(run, paused); continue; } const startedBy = run.byPerson ? "manual" : triggerSource, capped = this.options.capText?.(run.botId, startedBy); if (capped) { if (startedBy === "manual") this.failRun(run, capped); else void this.cancelRun(run.id, capped); continue; } const gated = triggerSource === "manual" ? false : this.gate.hold(run); if (gated === true) { if (this.options.preparing && run.attention !== this.options.preparing) { run.attention = this.options.preparing; this.emitRun(run); } continue; } if (gated) { const again = wakeRetry(run, gated, definition, this.now()); if (again === true) { this.save(); this.emitRun(run); } else this.failRun(run, again); continue; }
         const startedAt = this.now();
         const suffix = ` · ${new Date(startedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
         const title = `${run.routineName.slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
@@ -1159,7 +1180,7 @@ export class RoutineManager {
         }
         Object.assign(run, { threadId: task.threadId, startedAt, status: "running" } satisfies Partial<RoutineRun>); this.clock.from(run, "workedMs", startedAt); delete run.workedMs; this.clock.stop(run, "busyMs", true);
         try { this.save(); } catch (error) { Object.assign(run, { status: "queued", startedAt: undefined } satisfies Partial<RoutineRun>); throw error; }
-        this.emitRun(run);
+        this.emitRun(run); closeSaves(); // the handoff yields: the start's write carried the pass's waiting marks, and later ones land at the pass's end
         try {
           const prompt = run.prompt ?? this.routines.find((r) => r.id === run.routineId)?.prompt;
           if (!prompt) {
@@ -1196,7 +1217,7 @@ export class RoutineManager {
         }
       }
     } finally {
-      this.ticking = false; this.passedAt = this.now();
+      closeSaves(); this.ticking = false; this.passedAt = this.now();
     }
   }
 
@@ -1240,7 +1261,7 @@ export class RoutineManager {
           if (run.timeoutMinutes === undefined) delete run.timeoutMinutes;
           Object.assign(run, { prompt: result.run.prompt, checkKey: result.run.key });
         } else if (queued && !result.trouble) {
-          Object.assign(queued, { status: "completed", output: routineLine("routines.server.nothingNew"), outputCode: "routines.server.nothingNew", report: { state: "quiet" }, finishedAt: this.now() } satisfies Partial<RoutineRun>);
+          Object.assign(queued, { status: "completed", ...nothingNewLine(current, result.read, hold !== undefined), report: { state: "quiet" }, finishedAt: this.now() } satisfies Partial<RoutineRun>);
         }
       }, () => this.discardResultsThreads(allocations));
     } catch (error) {
@@ -1269,34 +1290,34 @@ export class RoutineManager {
     if (event.type === "turn.started") {
       this.clock.work(run, this.now());
     } else if (event.type === "request.opened") {
-      run.asked ??= askOf(event, this.now());
-      this.wait(run, waitingFor(run.asked));
+      this.wait(run, waitingFor(openAsk(run, event, this.now())));
     } else if (event.type === "request.resolved") {
       const unanswered = settleAsk(run, event, this.now());
       if (unanswered) {
         void this.stopRun(run, unanswered, "stopped");
         return cloneRun(run);
       }
-      this.clock.work(run, this.now());
+      if (run.asked) this.wait(run, waitingFor(run.asked));
+      else this.clock.work(run, this.now());
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
-      run.output = clipRunOutput(redactSecretsInText(event.text).trim(), 2_000);
+      run.output = keptRunOutput(run.output, redactSecretsInText(event.text, run.botId).trim(), 2_000);
     } else if (event.type === "runtime.error") {
-      Object.assign(run, runLineFields("error", event.message, event.text));
+      Object.assign(run, runLineFields("error", event.message, event.text, run.botId));
       this.failureFacts.set(run.id, engineFacts(event));
     } else if (event.type === "turn.completed") {
       if (this.closing && (!event.ok || event.stopReason === "cancelled" || event.stopReason === "interrupted")) return null;
       if (event.cost != null) run.cost = (run.cost ?? 0) + event.cost;
       if (event.denials?.length) run.denials = [...new Set([...(run.denials ?? []), ...event.denials])];
-      if (!event.ok) {
-        this.settleFailure(run, routineFailure(run.error, event.stopReason), { ...this.failureFacts.get(run.id), stopReason: event.stopReason });
-        return cloneRun(run);
-      }
+      const facts = { ...this.failureFacts.get(run.id), stopReason: event.stopReason };
+      // A reply delivered beside a refusal (a safety-floor block, or the person's no on a card) completes the run, partly done with the step kept in its error line; any other failure still fails it.
+      const delivered = !event.ok && event.stopReason === "tool_error" && facts.partial === true && facts.refusedAfterReply === true && Boolean(run.output);
+      if (!event.ok && !delivered) { this.settleFailure(run, routineFailure(run.error, event.stopReason), facts); return cloneRun(run); }
       this.failureFacts.delete(run.id);
       const waitsOnTeammates = this.options.hasPendingDelegations?.(event.threadId) === true, handoffRefused = waitsOnTeammates ? null : this.options.refusedHandoff?.(event.threadId);
-      if (handoffRefused) { this.failRun(Object.assign(run, { partial: Boolean(run.output) || undefined }), handoffRefused); queueMicrotask(() => this.tickInBackground()); return cloneRun(run); }
+      if (handoffRefused) { const said = typeof handoffRefused === "string" ? { text: handoffRefused } : handoffRefused; this.failRun(Object.assign(run, { partial: (said.partial !== false && Boolean(run.output)) || undefined }, said.lendingRefused ? { lendingRefused: true as const } : {}), said.text); queueMicrotask(() => this.tickInBackground()); return cloneRun(run); }
       if (waitsOnTeammates) this.wait(run, ROUTINE_HANDOFF_WAIT);
-      else { Object.assign(run, { status: "completed", attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>); this.ownerNotices = this.ownerNotices.filter((notice) => notice.botId !== run.botId); }
-      run.error = undefined;
+      else { Object.assign(run, { status: "completed", attention: undefined, finishedAt: this.now() } satisfies Partial<RoutineRun>, delivered ? { partial: true } : {}); this.ownerNotices = this.ownerNotices.filter((notice) => notice.botId !== run.botId); }
+      if (!delivered) run.error = undefined;
     } else {
       return null;
     }
@@ -1338,7 +1359,7 @@ export class RoutineManager {
         ["running", "waiting"].includes(candidate.status),
     );
     if (!run || status === "working") return null;
-    const safeDetail = redactSecretsInText(detail).trim();
+    const safeDetail = redactSecretsInText(detail, run.botId).trim();
     run.goalStatus = status;
     if (status === "failed" || status === "blocked" || status === "limit-reached") {
       this.failRun(
@@ -1372,17 +1393,17 @@ export class RoutineManager {
 
   private async stopRun(run: RoutineRun, detail: string, status: "stopped" | "limit-reached") {
     if (run.target === "room-goal") run.goalStatus = status;
-    this.failRun(run, detail);
+    this.failRun(Object.assign(run, { partial: Boolean(run.output) || undefined }), detail);
     if (!run.threadId) return;
     if (run.target === "room-goal") await this.options.interruptGoal?.(run.groupId, run.threadId, { status, detail }).catch(() => {});
     else await this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
   }
 
   private failRun(run: RoutineRun, message: string, status: "failed" | "missed" = "failed", alert?: RoutineAlert | null) {
-    Object.assign(run, { status, attention: undefined, error: redactSecretsInText(message).slice(0, 500), finishedAt: this.now() } satisfies Partial<RoutineRun>);
+    Object.assign(run, { status, attention: undefined, error: redactSecretsInText(message, run.botId).slice(0, 500), finishedAt: this.now() } satisfies Partial<RoutineRun>);
     const routine = this.routines.find((candidate) => candidate.id === run.routineId), spaced = status === "failed" ? noStartAlert(routine, this.runs, run) ?? failureSpacingAlert(routine, this.runs, run) : undefined;
     this.saveLater(); this.emitRun(run);
-    const repeat = failsLikeLastOutcome(this.runs, run) || (run.checkKey !== undefined && outcomesNewestFirst(this.runs, run.routineId, run.id)[0]?.status === "failed");
+    const repeat = !run.lendingRefused && (failsLikeLastOutcome(this.runs, run) || (run.checkKey !== undefined && outcomesNewestFirst(this.runs, run.routineId, run.id)[0]?.status === "failed"));
     this.options.onRunFailed?.(cloneRun(run), spaced ?? (alert === undefined && repeat ? null : alert));
   }
 
@@ -1425,18 +1446,18 @@ export class RoutineManager {
     scheduledFor: number,
     manual: boolean,
     allocations: ResultsThreadAllocation[],
-    sourceThreadId = routine.sourceThreadId,
+    sourceThreadId = routine.sourceThreadId, botId = routine.botId,
   ): RoutineRun {
-    const resultsThreadId = resolveRoutineResultsThread(routine, this.options.resolveResultsThread, allocations, this.now(), sourceThreadId);
+    const own = botId === routine.botId, resultsThreadId = own ? resolveRoutineResultsThread(routine, this.options.resolveResultsThread, allocations, this.now(), sourceThreadId) : undefined; // another bot it runs for reports in its own chat, not the routine's results or source chat
     const run: RoutineRun = {
       id: randomUUID(),
       routineId: routine.id,
       ...routineRunDefinition(routine),
-      scheduledFor,
+      botId, ...runLane(routine, botId), scheduledFor,
       status: "queued",
       manual,
       triggerSource: manual ? "manual" : "schedule",
-      sourceThreadId,
+      sourceThreadId: own ? sourceThreadId : undefined,
       resultsThreadId,
       createdAt: this.now(),
     };
@@ -1452,28 +1473,6 @@ export class RoutineManager {
         console.error("routine: could not discard uncommitted results thread", error);
       }
     }
-  }
-
-  private applyResultsInput(routine: Routine, value: RoutineInput["resultsThreadId"]) {
-    if (routine.target !== "bot") {
-      if (value != null) throw Object.assign(new Error("Results threads are only available for bot routines"), { status: 400 });
-      delete routine.resultsThreadId;
-      return;
-    }
-    if (value === undefined) return;
-    if (value === null) {
-      const destination = this.options.resolveResultsThread?.(routine, true);
-      if (!destination || destination.main) {
-        delete routine.resultsThreadId;
-        return;
-      }
-      routine.resultsThreadId = destination.threadId;
-      return () => this.options.discardResultsThread?.(routine.botId, destination.threadId);
-    }
-    if (typeof value !== "string" || !value.trim() || !this.options.isResultsThread?.(routine.botId, value.trim())) {
-      throw Object.assign(new Error("Choose a visible results thread belonging to this bot"), { status: 400 });
-    }
-    routine.resultsThreadId = value.trim();
   }
 
   private emitRoutine(routine: Routine) {
@@ -1534,7 +1533,7 @@ export class RoutineManager {
   /** Lands at the end of the running save batch (server/save-batch.ts); what a caller rolls back on failure uses save. */ private saveLater() { saveSoon(this, () => this.save()); }
   private save() {
     if (this.unreadable) { this.progress.written(); return; }
-    evictRuns(this.runs, MAX_RUNS); const recordOccurrences = this.ledger.observe(this.routines, this.runs);
+    evictRuns(this.runs, MAX_RUNS); const recordOccurrences = this.ledger.observe(this.routines, this.runs.map(occurrenceRow));
     mkdirSync(dirname(this.file), { recursive: true });
     this.disk.write(JSON.stringify({
       version: 1,

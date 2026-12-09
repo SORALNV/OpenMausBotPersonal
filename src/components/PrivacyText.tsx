@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useCopyFeedback } from "@/lib/copy-text";
 import { RestoredPrivacyDraft } from "./RestoredPrivacyDraft";
+import { serverFetch } from "@/lib/relay-server";
 
 export function PrivacyText({ text, threadId }: { text: string; threadId?: string }) {
   const [display, setDisplay] = useState<{ source: string; threadId?: string; value: string }>();
@@ -14,7 +15,7 @@ export function PrivacyText({ text, threadId }: { text: string; threadId?: strin
     setError("");
     try {
       const endpoint = `/api/threads/${encodeURIComponent(threadId ?? "")}/privacy/display`;
-      const response = await fetch(endpoint, {
+      const response = await serverFetch(endpoint, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ text, threadId }),
       });

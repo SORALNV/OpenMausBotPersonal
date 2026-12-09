@@ -27,7 +27,7 @@ export class CodexNativeClient implements NativeClient {
   constructor(cli: string, nativeHome: string) {
     const env = Object.fromEntries(["PATH", "HOME", "USERPROFILE", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
     this.child = spawn(cli, ["app-server", "--listen", "stdio://"], {
-      env: { ...env, CODEX_HOME: nativeHome, CODEX_SQLITE_HOME: nativeHome }, stdio: ["pipe", "pipe", "pipe"],
+      env: { ...env, CODEX_HOME: nativeHome, CODEX_SQLITE_HOME: nativeHome }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     });
     this.child.stderr.resume();
     this.child.stdin.on("error", () => this.fail());

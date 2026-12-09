@@ -29,7 +29,8 @@ async function mount(failFirstConnection = false) {
   await act(async () => root.render(createElement(NativeOmpSettings, { onOpenThread })));
   const click = async (label: string) => act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === label)!.click());
   const select = async (label: string, value: string) => act(async () => {
-    const element = host.querySelector(`[aria-label="${label}"]`) as HTMLSelectElement;
+    // The one dropdown keeps a real select for its value beside the drawn trigger, which carries the same label.
+    const element = host.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement;
     element.value = value; element.dispatchEvent(new Event("change", { bubbles: true }));
   });
   return { host, root, click, select, onOpenThread, close: async () => { await act(async () => root.unmount()); host.remove(); } };
@@ -63,6 +64,6 @@ it("retries a failed new-thread connection using the saved session and the same 
     expect(creates).toHaveLength(1); expect(connections).toHaveLength(2);
     expect(connections[0].requestId).toBe(connections[1].requestId);
     expect(connections[0]).toMatchObject({ newThreadTitle: "架空の研究", sessionId: "native-project" });
-    expect((f.host.querySelector('[aria-label="OMP接続のスレッド"]') as HTMLSelectElement).value).toBe("new");
+    expect((f.host.querySelector('select[aria-label="OMP接続のスレッド"]') as HTMLSelectElement).value).toBe("new");
   } finally { await f.close(); }
 });

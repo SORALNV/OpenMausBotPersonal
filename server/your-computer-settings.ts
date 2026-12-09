@@ -23,10 +23,10 @@ function localHostFingerprint(): string {
   let identity = "";
   try {
     if (platform() === "darwin") {
-      const output = execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], { timeout: 2_000, encoding: "utf8", maxBuffer: 512 * 1024 });
+      const output = execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], { timeout: 2_000, encoding: "utf8", maxBuffer: 512 * 1024, windowsHide: true });
       identity = output.match(/"IOPlatformUUID"\s*=\s*"([0-9A-F-]{36})"/i)?.[1] ?? "";
     } else if (platform() === "win32") {
-      const output = execFileSync("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"], { timeout: 2_000, encoding: "utf8", maxBuffer: 64 * 1024 });
+      const output = execFileSync("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"], { timeout: 2_000, encoding: "utf8", maxBuffer: 64 * 1024, windowsHide: true });
       identity = output.match(/MachineGuid\s+REG_SZ\s+([\w-]+)/i)?.[1] ?? "";
     } else {
       for (const file of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {

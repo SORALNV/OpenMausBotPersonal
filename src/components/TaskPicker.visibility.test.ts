@@ -128,12 +128,14 @@ describe("task picker IME keyboard handling", () => {
 describe("optional bot thread picker", () => {
   it("renders nothing in a Personal build: one conversation per bot, no list and no create affordance", () => {
     vi.stubEnv("VITE_OMB_PERSONAL", "1");
-    expect(TaskPicker({ bot })).toBeNull();
+    // Drawn, not called: the picker reads the store through hooks.
+    const draw = (drawn: typeof bot) => renderToStaticMarkup(createElement(TaskPicker, { bot: drawn }));
+    expect(draw(bot)).toBe("");
     fixture.showThreads = true;
-    expect(TaskPicker({ bot })).toBeNull();
+    expect(draw(bot)).toBe("");
     fixture.showThreads = false;
     const idleBackground = { ...bot, tasks: [bot.tasks![0]!, { ...bot.tasks![1]!, background: true }] };
-    expect(TaskPicker({ bot: idleBackground })).toBeNull();
+    expect(draw(idleBackground as typeof bot)).toBe("");
     expect(renderToStaticMarkup(createElement(TaskPicker, { bot }))).not.toContain("All threads");
     expect(renderToStaticMarkup(createElement(TaskPicker, { bot }))).not.toContain("New thread");
   });
@@ -178,11 +180,23 @@ describe("optional bot thread picker", () => {
 
   it("selects the exact sibling without creating or stopping work", () => {
     fixture.showThreads = false;
-    const picker = BotActivityPicker({ bot });
-    const select = picker!.props.children[0];
-    expect(select.type).toBe(Select);
-    select.props.onChange({ target: { value: "waiting" } });
-    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "switchTask", botId: "pepper", threadId: "waiting" });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      flushSync(() => root.render(createElement(BotActivityPicker, { bot })));
+      const select = host.querySelector<HTMLSelectElement>("select")!;
+      expect(select).not.toBeNull();
+      const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+      flushSync(() => {
+        setValue.call(select, "waiting");
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "switchTask", botId: "pepper", threadId: "waiting" });
+    } finally {
+      flushSync(() => root.unmount());
+      host.remove();
+    }
   });
 
   it("renders nothing when only the selected conversation is working", () => {

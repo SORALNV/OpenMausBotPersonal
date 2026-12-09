@@ -1,9 +1,10 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { factIdentity, isExpired, isMemoryDate, lineFactIdentity, notebookIdentities, parseMemoryEntries, withoutExpired } from "./memory-entries.ts";
+import { addHeldSecretScrubber, HELD_SECRET_MASK } from "../shared/redact.ts";
+import { factIdentity, isExpired, isMemoryDate, isRetired, lastChanged, lineFactIdentity, notebookIdentities, parseMemoryEntries, withoutExpired } from "./memory-entries.ts";
 import { parseTopicHeader, renderTopicIndex, TOPIC_INDEX_MAX_TOPICS } from "./memory-topics.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { ensureWorkspace, loadMemory, memorySystemPrompt, searchMemoryFiles, updateMemory, writeMemoryFile, writeMemoryTopic, WORKSPACES_DIR } from "./workspace.ts";
@@ -11,14 +12,14 @@ import { ensureWorkspace, loadMemory, memorySystemPrompt, searchMemoryFiles, upd
 const BOT = "bot-memory-entries";
 
 describe("memory entry grammar", () => {
-  it("parses dates, sources, until marks and strike-throughs", () => {
+  it.each(["\n", "\r\n"])("parses dates, sources, until marks and strike-throughs with %j line endings", (newline) => {
     const text = [
       "# Memory",
       "- 2026-09-10 · from chat \"Plans\" · Exams this weekend · until 2026-09-14",
       "- 2026-09-11 · ~~Office is in Pune~~ · superseded 2026-09-12",
       "- 2026-09-12 · Office is in Mumbai · updated 2026-09-13",
       "a hand-written line",
-    ].join("\n");
+    ].join(newline);
     const entries = parseMemoryEntries(text);
     expect(entries).toHaveLength(3);
     expect(entries[0]).toMatchObject({ line: 1, date: "2026-09-10", body: "Exams this weekend", until: "2026-09-14", struck: false });
@@ -75,8 +76,8 @@ describe("fact identity keeps meaning", () => {
     expect(factIdentity("-  Prefers   short replies.")).toBe(factIdentity("Prefers short replies"));
   });
 
-  it("reads a notebook's live facts, ignoring struck ones and entry prefixes", () => {
-    const notebook = "- 2026-09-10 · from chat \"A\" · Likes tea · until 2026-10-01\n- 2026-09-10 · ~~Lives in Pune~~ · superseded 2026-09-11\n";
+  it.each(["\n", "\r\n"])("reads a notebook's live facts with %j line endings, ignoring struck ones and entry prefixes", (newline) => {
+    const notebook = ["- 2026-09-10 · from chat \"A\" · Likes tea · until 2026-10-01", "- 2026-09-10 · ~~Lives in Pune~~ · superseded 2026-09-11", ""].join(newline);
     const ids = notebookIdentities(notebook);
     expect(ids.has("Likes tea")).toBe(true);
     expect(ids.has("Lives in Pune")).toBe(false);
@@ -120,6 +121,19 @@ describe("memory with until dates and topics, on disk", () => {
     rmSync(WORKSPACES_DIR, { recursive: true, force: true });
   });
 
+  it("hides expired Windows-edited notes and their details without rewriting the file", () => {
+    ensureWorkspace(BOT);
+    const file = join(WORKSPACES_DIR, BOT, "MEMORY.md");
+    const kept = ["# Memory", "- 2026-09-12 · Likes tea", "  With milk.", ""].join("\r\n");
+    const text = [
+      "# Memory", "- 2026-09-10 · Exams this weekend · until 2026-09-14", "  Bring the timetable.",
+      "- 2026-09-12 · Likes tea", "  With milk.", "",
+    ].join("\r\n");
+    writeFileSync(file, text);
+    expect(loadMemory(BOT, { now: new Date(2026, 8, 15, 12) })).toMatchObject({ text: kept, expired: 1, truncated: false });
+    expect(readFileSync(file, "utf8")).toBe(text);
+  });
+
   it("appends an until mark, validates it, and hides the entry after that day", () => {
     const now = new Date(2026, 8, 10, 12);
     const ok = updateMemory(BOT, { action: "append", text: "Exams this weekend", until: "2026-09-14" }, { now, source: 'chat "Plans"' });
@@ -134,6 +148,16 @@ describe("memory with until dates and topics, on disk", () => {
     expect(after?.expired).toBe(1);
   });
 
+  it("masks a new memory entry for the bot that wrote it", () => {
+    const remove = addHeldSecretScrubber((text, botId) => botId === BOT ? text.replaceAll("pear", HELD_SECRET_MASK) : text);
+    try {
+      const owner = updateMemory(BOT, { action: "append", text: "The word is pear." }, { now: new Date(2026, 8, 10, 12) });
+      expect(owner.ok && owner.entry).toContain(HELD_SECRET_MASK);
+      const other = updateMemory("bot-other", { action: "append", text: "The word is pear." }, { now: new Date(2026, 8, 10, 12) });
+      expect(other.ok && other.entry).toContain("The word is pear.");
+    } finally { remove(); }
+  });
+
   it("lists topic notes with their aliases in the prompt, and search finds a topic by alias", () => {
     ensureWorkspace(BOT);
     writeMemoryFile(BOT, "- 2026-09-10 · Likes tea\n");
@@ -145,5 +169,19 @@ describe("memory with until dates and topics, on disk", () => {
     expect(prompt).toContain("- memory/notes.md");
     expect(memorySystemPrompt(BOT, { fileTools: false })).toContain("look it up with session_search before you answer");
     expect(searchMemoryFiles(BOT, "restaurants").map((hit) => hit.file)).toContain("memory/dining.md");
+  });
+});
+
+describe("an entry's marks", () => {
+  it("retires only on tidy's expired mark, never on one quoted inside a fact", () => {
+    expect(isRetired({ raw: "- 2026-09-02 · Trip to Ghent · until 2026-08-30 · expired 2026-09-01 · moved 2026-09-15 · kept for the receipts" })).toBe(true);
+    expect(isRetired({ raw: "- 2026-09-03 · Dentist is Dr Old · expired 2026-09-05" })).toBe(true);
+    expect(isRetired({ raw: "- 2026-09-01 · Grep for ' · expired 2026-01-01 · ' lines to find retired notes" })).toBe(false);
+    expect(isRetired({ raw: "- 2026-09-01 · Search command: rg ' · expired 2026-08-01' memory · moved 2026-09-15" })).toBe(false);
+  });
+
+  it("dates an entry by its last update, not the day it was first written", () => {
+    expect(lastChanged({ date: "2026-09-01", raw: "- 2026-09-01 · Office is in Mumbai · updated 2026-09-20" })).toBe("2026-09-20");
+    expect(lastChanged({ date: "2026-09-01", raw: "- 2026-09-01 · Office is in Mumbai" })).toBe("2026-09-01");
   });
 });

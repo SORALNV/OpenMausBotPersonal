@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { botAppScope } from "@/lib/bot-app-access";
 import { t } from "@/lib/i18n";
@@ -8,6 +8,9 @@ import { EMAIL_SLUG, type EmailStatus } from "../../../shared/email";
 import { preloadConnectedApps, type ConnectorInventory } from "@/lib/connected-apps";
 import type { ConnectorAccount } from "@/lib/connector-status";
 import type { ToolkitCard } from "../ServiceIcon";
+import { cardsBySlug, loadAppCards, onAppCatalog } from "@/lib/app-catalog-cache";
+
+export { loadAppCards };
 
 export interface BotApp {
   slug: string;
@@ -25,17 +28,6 @@ export interface BotApps {
   connectedSlugs: string[];
 }
 
-let cardsRequest: Promise<Map<string, ToolkitCard>> | null = null;
-export function loadAppCards(): Promise<Map<string, ToolkitCard>> {
-  cardsRequest ??= api("/api/connectors/catalog")
-    .then((response: { cards?: ToolkitCard[] }) => new Map((response.cards ?? []).map((card) => [card.slug, card])))
-    .catch(() => {
-      cardsRequest = null;
-      return new Map<string, ToolkitCard>();
-    });
-  return cardsRequest;
-}
-
 function slugLabel(slug: string): string {
   return slug.charAt(0).toUpperCase() + slug.slice(1).replace(/[_-]+/g, " ");
 }
@@ -45,8 +37,13 @@ export function emailAppCard(): Pick<ToolkitCard, "logo" | "domain" | "label"> &
   return { logo: null, domain: null, label: t("email.title"), blurb: t("email.description") };
 }
 
+type AppAccess = Pick<Bot, "composio" | "connectorScopes" | "connectorTools">;
+
+/** Where there is no bot: every app's access is off, so it lists none. */
+export const NO_APP_ACCESS: AppAccess = { composio: false };
+
 export function botAppsFrom(
-  bot: Pick<Bot, "composio" | "connectorScopes" | "connectorTools">,
+  bot: AppAccess,
   inventory: ConnectorInventory | null,
   cards: ReadonlyMap<string, ToolkitCard>,
   email: EmailStatus | null = null,
@@ -86,7 +83,7 @@ export interface BotAppsState extends BotApps {
 }
 
 /** `load` false skips the requests until it turns true (the settings search loads apps only once someone searches). */
-export function useBotApps(bot: Bot, load = true): BotAppsState {
+export function useBotApps(bot: AppAccess, load = true): BotAppsState {
   const [inventory, setInventory] = useState<ConnectorInventory | null>(null);
   const [cards, setCards] = useState<ReadonlyMap<string, ToolkitCard>>(() => new Map());
   const [email, setEmail] = useState<EmailStatus | null>(null);
@@ -110,14 +107,17 @@ export function useBotApps(bot: Bot, load = true): BotAppsState {
       setCards(result);
       setCardsSettled(true);
     });
+    const stopCatalog = onAppCatalog((catalog) => setCards(cardsBySlug(catalog)));
     void api("/api/email")
       .then((result: EmailStatus) => { if (!cancelled) setEmail(result); })
       .catch(() => {})
       .finally(() => { if (!cancelled) setEmailSettled(true); });
     return () => {
       cancelled = true;
+      stopCatalog();
     };
   }, [load]);
 
-  return { ...botAppsFrom(bot, inventory, cards, email), inventorySettled, cardsSettled, emailSettled };
+  const apps = useMemo(() => botAppsFrom(bot, inventory, cards, email), [bot, inventory, cards, email]);
+  return { ...apps, inventorySettled, cardsSettled, emailSettled };
 }

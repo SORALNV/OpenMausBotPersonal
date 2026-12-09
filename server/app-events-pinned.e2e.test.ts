@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 import { startBrokerFake, type BrokerFake } from "./testing/broker-fake.ts";
+import { readRegistry } from "./testing/registry.ts";
 
 let broker: BrokerFake;
 let owner: { id: string; token: string; userId: string };
@@ -56,7 +57,7 @@ it("runs every event in the pinned chat and starts no chat in any case", async (
     return ((snapshot.bots ?? []).find((candidate: any) => candidate.id === bot.id)?.tasks ?? []) as Array<{ threadId: string }>;
   };
   // The saved data half of the same claim.
-  const savedTasks = () => (JSON.parse(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")) as Array<{ id: string; tasks?: Array<{ threadId: string }> }>)
+  const savedTasks = () => (readRegistry(fixture.info.dataDir).bots as Array<{ id: string; tasks?: Array<{ threadId: string }> }>)
     .find((candidate) => candidate.id === bot.id)!.tasks?.map((task) => task.threadId) ?? [];
   const plan = (reply: string) => writeFileSync(planPath, JSON.stringify({ [bot.id]: { steps: [], reply } }));
   const runOf = async (id: string) => (await api("GET", "/api/routines")).runs.find((run: any) => run.id === id);
@@ -141,7 +142,7 @@ it("runs every event in the pinned chat and starts no chat in any case", async (
   await new Promise<void>((resolve) => fixture.child.once("exit", resolve));
   const sameHome = fixture.info.dataDir;
   fixture = await launchVerificationServer({ ...process.env, OMB_COMPOSIO_BROKER_URL: broker.url, OMB_COMPOSIO_BROKER_TOKEN: owner.token },
-    undefined, undefined, undefined, undefined, { scripted: true }, undefined, undefined, undefined, { dataDir: sameHome });
+    undefined, undefined, undefined, undefined, { scripted: true }, undefined, undefined, undefined, undefined, { dataDir: sameHome });
   plan("再起動後の新着を知らせます。");
   expect((await deliver(remoteId, { channel_id: CHANNEL, channel: CHANNEL, text: "再起動後に新しい報告です", ts: "1795426461.7" }, "pin_restart_1")).status).toBe(200);
   let restartRunId = "";

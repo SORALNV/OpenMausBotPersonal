@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTROL_WAITED } from "./control-client.ts";
+import { CONTROL_WAITED, CONTROL_WAITED_HELD } from "./control-client.ts";
 import { CLOUD_COMPUTER_DEAD_WAITING, CLOUD_COMPUTER_NEEDS_PERSON, CLOUD_COMPUTER_REPLACED_BY_PERSON, cloudComputerSetAsideNotice } from "../shared/cloud-computer-recovery.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -240,6 +240,12 @@ describe("a cloud computer starts only when the bot uses it", () => {
         OMB_BOAT_API: `${relayBase}/own-key-must-not-be-used`,
         OMB_CLOUD_BOAT_URL: `${relayBase}/relay/api/box/v1`,
         OMB_CLOUD_BOAT_TOKEN: INCLUDED,
+        // The host's container daemon is not this test's subject: a hung
+        // Docker Desktop answers the local-VM probe (`docker info`) only at
+        // its 10 s timeout, once per select_computer call. A socket nobody
+        // listens on makes the probe fail at once, as on a host without one.
+        DOCKER_HOST: `unix://${join(home, "no-docker.sock")}`,
+        CONTAINER_HOST: `unix://${join(home, "no-podman.sock")}`,
         // The provider's error is still read twice before a computer is deleted; here the reads need not be half an hour apart.
         OMB_CLOUD_COMPUTER_DEAD_CONFIRM_MS: "0",
       },
@@ -292,6 +298,29 @@ describe("a cloud computer starts only when the bot uses it", () => {
     await apiOk("DELETE", `/api/bots/${bot.id}`);
   }, 30_000);
 
+  it("a second turn on Cloud computer runs in the engine the first one started, and its tools answer only while a turn runs", async () => {
+    const bot = await cloudBot("Returner");
+    const first = await startTurn(bot.id, "hi");
+    await finish(bot.id);
+    expect((await computerCall(first, "tools/list")).status).toBe(401);
+    const second = await startTurn(bot.id, "again");
+    expect(second.pid).toBe(first.pid);
+    expect((await computerCall(first, "tools/list")).body.result.tools.map((tool: { name: string }) => tool.name)).toContain("screenshot");
+    await finish(bot.id);
+    expect((await computerCall(first, "tools/list")).status).toBe(401);
+    // A stop ends the engine and the credential with it: the next turn starts its own, with a new one.
+    const third = await startTurn(bot.id, "once more");
+    expect(third.pid).toBe(first.pid);
+    await apiOk("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    await idle(bot.id);
+    const fourth = await startTurn(bot.id, "after the stop");
+    expect(fourth.pid).not.toBe(first.pid);
+    expect(fourth.mcpConfig.mcpServers.computer.env.OMB_MCP_TOKEN_COMPUTER).not.toBe(first.mcpConfig.mcpServers.computer.env.OMB_MCP_TOKEN_COMPUTER);
+    expect((await computerCall(first, "tools/list")).status).toBe(401);
+    await finish(bot.id);
+    await apiOk("DELETE", `/api/bots/${bot.id}`);
+  }, 60_000);
+
   it("a room message to a member on Cloud computer makes no relay call either", async () => {
     const bot = await cloudBot("Room member");
     const { group } = await apiOk("POST", "/api/groups", { name: "Lazy room", memberIds: [bot.id] });
@@ -329,7 +358,7 @@ describe("a cloud computer starts only when the bot uses it", () => {
     const next = await startTurn(bot.id, "Look again");
     expect(resumes()).toBe(0);
     const waited = await computerCall(next, "tools/call", { name: "screenshot", arguments: {} });
-    expect(waited.body.result).toEqual({ isError: true, content: [{ type: "text", text: CONTROL_WAITED }] });
+    expect(waited.body.result).toEqual({ isError: true, content: [{ type: "text", text: CONTROL_WAITED_HELD }] });
     expect(resumes()).toBe(1);
     const woken = await computerCall(next, "tools/call", { name: "screenshot", arguments: {} });
     expect(woken.body.result.isError, JSON.stringify(woken.body)).toBeFalsy();
@@ -343,7 +372,7 @@ describe("a cloud computer starts only when the bot uses it", () => {
 
   const callThroughWait = async (sent: any) => {
     let result = await computerCall(sent, "tools/call", { name: "screenshot", arguments: {} });
-    for (let tries = 0; result.body.result.content?.[0]?.text === CONTROL_WAITED && tries < 3; tries++) {
+    for (let tries = 0; [CONTROL_WAITED, CONTROL_WAITED_HELD].includes(result.body.result.content?.[0]?.text) && tries < 3; tries++) {
       result = await computerCall(sent, "tools/call", { name: "screenshot", arguments: {} });
     }
     return result;

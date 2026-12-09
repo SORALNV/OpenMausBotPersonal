@@ -49,7 +49,7 @@ function fixture(over: Partial<ChiefNoticeDeps> = {}) {
   });
   const turnsOf = (botId: string) => startTurn.mock.calls.filter(([id]) => id === botId).map(([, text, opts]) => ({ text, threadId: opts.threadId }));
   const linesIn = (threadId: string) => lines.get(threadId) ?? [];
-  const patchesOf = () => patches.map(({ botId, threadId, ...patch }) => ({ ...patch }));
+  const patchesOf = () => patches.map(({ botId: _botId, threadId: _threadId, ...patch }) => ({ ...patch }));
   return { notices, store, startTurn, turnsOf, told, linesIn, patches: patchesOf, chief: bots[0]!, ada: bots[1]! };
 }
 

@@ -55,6 +55,8 @@ export interface AppTrigger {
   problem?: AppTriggerProblem;
   sourceThreadId?: string;
   /** Each run continues this automation's previous run conversation instead of starting a new one. */
+  preferredThreadId?: string;
+  lastReportedThreadId?: string;
   sameConversation?: boolean;
   /** Every run works in this existing chat and none may start a new one; when it is gone the run is skipped with the
    *  reason in its record. */

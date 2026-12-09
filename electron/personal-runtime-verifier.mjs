@@ -10,7 +10,7 @@ export function runtimeRequirement(fingerprint) {
 }
 
 export async function verifyPersonalRuntime({ root, fingerprint, uid = process.getuid(), fileSystem = nativeFs, verifySignature = async (app, requirement) => {
-  await execFileAsync("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--test-requirement", requirement, app], { stdio: "pipe", timeout: 60_000 });
+  await execFileAsync("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--test-requirement", requirement, app], { stdio: "pipe", timeout: 60_000, windowsHide: true });
 } }) {
   const { lstatSync, readFileSync, realpathSync } = fileSystem;
   const privateDirectory = path => {

@@ -4,7 +4,7 @@
 import { act, createElement, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/lib/i18n";
 import type { AppSettingsSection } from "@/state/store";
 
@@ -58,6 +58,9 @@ const render = (section: AppSettingsSection = fixture.snapshot.appSettingsSectio
 };
 const navPages = (html: string) => [...html.matchAll(/data-settings-page="([a-z]+)"/g)].map((match) => match[1]);
 const find = (query: string) => searchSettings(query, fullContext(), (entry) => t(entry.labelKey), (page) => t(page.labelKey));
+
+// The router loads a page's rows when its code arrives: load every page first, so a static render draws rows.
+beforeAll(async () => { const { preloadSettingsPages } = await import("./pages/SettingsPageBody"); await preloadSettingsPages(); });
 
 beforeEach(() => {
   vi.clearAllMocks();

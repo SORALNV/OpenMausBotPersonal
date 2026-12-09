@@ -18,6 +18,8 @@ release
 # node-gyp's generated build directory for the private Windows addon
 packages/win-private/build/
 .omb-scratch
+.tmpexp/
+/shots/
 .wrangler/
 .dev.vars
 .dev.vars.*
@@ -27,6 +29,8 @@ cloudflare/control-plane/worker-configuration.d.ts
 .claude/worktrees/
 .vercel/
 .pi/
+relay/rust/target/
+connector/rust/target/
 
 # Release signing material. The signing keys for the mobile stores belong to the
 # maintainer and never enter this repository; these patterns are the second line

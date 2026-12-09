@@ -38,6 +38,8 @@ export interface WebhookTrigger {
    * Absent means the default (3). */
   maxPendingRuns?: number;
   /** Each run continues this webhook's previous run conversation instead of starting a new one. */
+  preferredThreadId?: string;
+  lastReportedThreadId?: string;
   sameConversation?: boolean;
   /** Run in a hidden conversation and report its reply to the bot's main chat. */
   reportToMain?: boolean;
