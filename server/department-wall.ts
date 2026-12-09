@@ -42,6 +42,7 @@ export function createDepartmentWall<T extends WallBot>(deps: DepartmentWallDeps
   };
   return {
     reach,
+    statesReach: () => deps.coordination().reach !== undefined || rules()?.reach != null,
     /** The floor the team's admin portal set, for the app to show; null while it sets none. */
     floor: (): "chiefs" | "closed" | null => rules()?.reach ?? null,
     allows(from: WallBot, target: WallBot): boolean {

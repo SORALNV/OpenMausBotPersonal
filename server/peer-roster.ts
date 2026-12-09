@@ -154,9 +154,16 @@ export interface DepartmentWallRule {
   refusal(from: RosterMember, target: RosterMember): string | null;
   ruleRefusal(from: RosterMember, target: RosterMember): string | null;
   reach(): DepartmentReach;
+  /** Whether a person or their team's admin portal chose a reach, rather than left departments unstated. */
+  statesReach(): boolean;
 }
 let departmentWall: DepartmentWallRule | null = null;
 export function setDepartmentWall(rule: DepartmentWallRule | null): void { departmentWall = rule; }
+
+/** False while nobody has said how departments reach each other, which is where the Personal folder's own rule holds. */
+export function departmentReachStated(): boolean {
+  return departmentWall?.statesReach() ?? false;
+}
 
 const WALLED_ACCESS_HELP = "Bots reach the bots in their own department, and other departments through their Chiefs; list_bots shows each bot you can reach with its exact id. A bot it does not show is archived, shared with different people or in a department you reach through its Chief. Never use computer control to get around this.";
 const peerAccessHelp = (): string => (departmentWall && departmentWall.reach() !== "open" ? WALLED_ACCESS_HELP : PEER_ACCESS_HELP);

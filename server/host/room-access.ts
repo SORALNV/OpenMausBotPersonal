@@ -2,7 +2,7 @@ import { groupCanSpeak, groupCrossSection, groupMemberPermissions } from "../../
 import { sameAudience } from "../bot-visibility.ts";
 import { isLinkedId } from "../bot-link/protocol.ts";
 import type { HandoffView, RoomAddress } from "../coordinator.ts";
-import { departmentWallRefusal, hasTeamAuthority, peerAllowed, reachRefusal, teamRuleRefusal, type LookedAfterBy } from "../peer-roster.ts";
+import { departmentReachStated, departmentWallRefusal, hasTeamAuthority, peerAllowed, reachRefusal, teamRuleRefusal, type LookedAfterBy } from "../peer-roster.ts";
 import type { BotRecord, GroupRecord, Store } from "../store.ts";
 import type { PersonalReach } from "./personal-reach.ts";
 
@@ -11,6 +11,8 @@ export interface RoomAccessDeps {
   /** The person a conversation is private to on a Team Cloud; null elsewhere. */
   privateTo?(threadId: string): string | null;
   lookedAfterBy?: LookedAfterBy;
+  /** Whether the person's own last message in this chat named that bot, which is their request, not the bot's own. */
+  namedByPerson?(threadId: string, bot: BotRecord): boolean;
   /** A person's own MausBot reaching the bots they may chat with (personal-reach.ts). */
   personalReach?(): Pick<PersonalReach, "carries" | "refusal">;
 }
@@ -32,7 +34,7 @@ export type RoomTalksVerdict =
 const NOT_A_MEMBER = "The addressed agent isn't a member of this room; work sent to it again goes to it directly, in a thread of its own";
 const LEFT_THE_ROOM = "The addressed agent is no longer a member of this room, so its room job stopped; work sent to it again goes to it directly, in a thread of its own";
 
-export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy, personalReach }: RoomAccessDeps) {
+export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy, namedByPerson, personalReach }: RoomAccessDeps) {
   // Security: the department rule limits a bot's own hand-offs, except to a fellow member of a room people put them both in.
   // The team's own rules from its admin portal hold in a room too.
   function reachProblem(from: BotRecord, bot: BotRecord, parent: Pick<HandoffView, "threadId">, node: Pick<HandoffView, "threadId"> & Partial<Pick<HandoffView, "id" | "origin" | "groupId">>): string | undefined {
@@ -78,7 +80,7 @@ export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy,
     const destinationRoom = group ?? laneRoom;
     if (destinationRoom && !groupCanSpeak(destinationRoom, bot.id)) return "Speaking is disabled for this room member";
     if (destinationRoom && destinationRoom.memberIds.some(id => { const member = store.bot(id); return member && !sameAudience(bot.visibility, member.visibility); })) return "Room members no longer share the same audience";
-    if (group && !groupCrossSection(group) && outsideSection(group, bot)) return "Destination room includes a member outside the agent's section";
+    if (group && !departmentReachStated() && !groupCrossSection(group) && outsideSection(group, bot)) return "Destination room includes a member outside the agent's section";
     // Work the person's other place handed over the link has no sender here to check: the link itself admits it.
     if (parent && !isLinkedId(parent.botId)) {
       const from = store.bot(parent.botId);
@@ -89,7 +91,11 @@ export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy,
       const sharedGrant = destinationRoom && groupCrossSection(destinationRoom) && destinationRoom.memberIds.includes(from.id) && (!source || source.id === destinationRoom.id);
       // Supervision alone never grants a direct chat or another room's access.
       const sharedSupervisor = source && group && source.id === group.id && parent.threadId === node.threadId && hasTeamAuthority(bot, from.section);
-      if ((!hasTeamAuthority(from, bot.section) && !sharedSupervisor && !sharedGrant) || (source && group?.id === source.id && !groupCrossSection(source) && outsideSection(source, from))) return "Room work cannot cross the sender's section boundary";
+      // A department is a wall here only while nobody, person or team, has said how departments reach each other, and
+      // only for a hop nobody's own request asked for: what they asked governs, in its own words.
+      const bridged = personalReach?.().carries(from, bot, parent.threadId, node) === true;
+      const asked = namedByPerson?.(parent.threadId, bot) === true;
+      if (!departmentReachStated() && !bridged && !asked && ((!hasTeamAuthority(from, bot.section) && !sharedSupervisor && !sharedGrant) || (source && group?.id === source.id && !groupCrossSection(source) && outsideSection(source, from)))) return "Room work cannot cross the sender's section boundary";
       if (source && group && source.id === group.id && parent.threadId !== node.threadId) return "Same-room work must stay in the originating conversation";
       // A bot's own thread (start_thread's report_back) is no teammate: its teammate list never names itself.
       if (!(from.id === bot.id && !node.groupId)) {
