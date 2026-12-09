@@ -34,7 +34,7 @@ import { restartRetryAt, startupDecision } from "./routine-restarts.ts"; import 
 import { CATCH_UP_MS, planOccurrence, settleRestored, staggered } from "./routine-catch-up.ts"; import { evictRuns } from "./routine-run-history.ts"; import { RunWatch } from "./routine-run-watch.ts"; import { scheduleSection, type ScheduleSection } from "./routine-schedule-report.ts";
 import { EVENT_RETRY_WINDOW_MS, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts"; import { waitsToWakeAgain, wakeGiveUp, wakeRetry, wakeRetryEnded, type WakeRetryMark } from "./routine-wake-retry.ts";
 import { attachmentPathsOf, cloneAttachments } from "./routine-attachments.ts"; import { cloneRoutine, routinesWithHealth, routineWithHealth, runHeldById } from "./routine-list.ts";
-import { runThreadDecision } from "./routine-same-conversation.ts";
+import { APP_EVENT_JOIN_WINDOW_MS, runThreadDecision } from "./routine-same-conversation.ts";
 import { loadInstalledPackage, matchingRequestReceipt, rememberRequest } from "./routine-load.ts";
 import { applyHolds, holdCauses, type AppliedHolds } from "./routine-holds.ts";
 import { cancelUnfinishedRuns, interruptRunTurns } from "./routine-stops.ts"; import { refuseKeptComputer } from "./routine-computer.ts";
@@ -782,7 +782,8 @@ export class RoutineManager {
     eventSource?: "app" | "wait" | "google-chat"; waitSetBy?: "owner" | "person"; sameConversation?: boolean; byPerson?: boolean;
     /** Where the run reports, instead of the event's own results chat. */
     resultsThreadId?: string;
-    /** The chat this run must work in; a gone chat skips the run instead of creating one. */
+    /** The chat this run must work in; a gone chat skips the run instead of creating one. A pinned app event's run
+     *  starts after APP_EVENT_JOIN_WINDOW_MS, so the events of a burst right behind it join its one run. */
     conversationThreadId?: string;
   }): { id: string } {
     this.assertWritable();
@@ -796,7 +797,7 @@ export class RoutineManager {
       botId: input.botId, runOn: input.runOn, scheduledFor: input.receivedAt, status: "queued", manual: false,
       triggerSource: "webhook", webhookId: input.webhookId, deliveryId: input.deliveryId, attachments: [], createdAt: this.now(),
       // A pinned run reports in its pinned chat, so no results chat is opened for it.
-      resultsThreadId: input.conversationThreadId ? input.resultsThreadId : (input.resultsThreadId ?? this.options.eventResultsThread?.(input)), ...(input.eventSource ? { eventSource: input.eventSource } : {}), ...(input.eventSource === "wait" && input.waitSetBy ? { waitSetBy: input.waitSetBy } : {}), ...(input.sameConversation ? { sameConversation: true } : {}), ...(input.conversationThreadId ? { conversationThreadId: input.conversationThreadId } : {}), ...(input.byPerson ? { byPerson: true } : {}),
+      resultsThreadId: input.conversationThreadId ? input.resultsThreadId : (input.resultsThreadId ?? this.options.eventResultsThread?.(input)), ...(input.eventSource ? { eventSource: input.eventSource } : {}), ...(input.eventSource === "wait" && input.waitSetBy ? { waitSetBy: input.waitSetBy } : {}), ...(input.sameConversation ? { sameConversation: true } : {}), ...(input.conversationThreadId ? { conversationThreadId: input.conversationThreadId } : {}), ...(input.byPerson ? { byPerson: true } : {}), ...(input.eventSource === "app" && input.conversationThreadId ? { retryAt: this.now() + APP_EVENT_JOIN_WINDOW_MS } : {}),
     };
     this.commitEvent(run, input.deliveryId, () => { this.runs.push(run); });
     return cloneRun(run);

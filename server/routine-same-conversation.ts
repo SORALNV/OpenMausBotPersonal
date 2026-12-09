@@ -15,6 +15,10 @@ export function continuedConversation(runs: readonly RoutineRun[], run: RoutineR
   return previous && exists(previous) ? previous : null;
 }
 
+/** A pinned run's first start waits this long, so the events of a burst that arrive right behind it join its one run
+ *  (RoutineManager.mergeIntoQueuedRun) instead of starting a second run in the same chat. */
+export const APP_EVENT_JOIN_WINDOW_MS = 500;
+
 /** The chat a run pinned to one conversation works in. Gone: `false`, so the caller refuses the run instead of letting a
  *  new conversation be created for it. */
 export function pinnedConversation(run: RoutineRun, exists: (threadId: string) => boolean): string | false | null {

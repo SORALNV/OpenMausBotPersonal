@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { previousEventThread } from "./routine-same-conversation.ts";
+import { APP_EVENT_JOIN_WINDOW_MS, previousEventThread } from "./routine-same-conversation.ts";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -4598,6 +4598,25 @@ describe("event automations pinned to one chat", () => {
     expect(h.started.map((turn) => turn.threadId)).toEqual(["main", "main"]);
     expect(h.taskTitles).toHaveLength(0);
     expect(new RoutineManager(h.options).listRuns().find((run) => run.id === second.id)?.conversationThreadId).toBe("main");
+  });
+
+  it("waits the burst window before a pinned app event's run starts, and starts an unpinned one at once", async () => {
+    const h = harness();
+    h.options.joinConversation = (run) => run.conversationThreadId ?? null;
+    const pinned = h.manager.enqueueWebhook({ webhookId: "hook", webhookName: "Watch", prompt: "Handle it", botId: "maus-1", runOn: "maus",
+      deliveryId: "d1", receivedAt: Date.now(), eventSource: "app", conversationThreadId: "main" });
+    const loose = h.manager.enqueueWebhook({ webhookId: "hook", webhookName: "Watch", prompt: "Handle it", botId: "maus-1", runOn: "maus",
+      deliveryId: "d2", receivedAt: Date.now(), eventSource: "app" });
+    await h.manager.tick();
+    // The unpinned run starts at once; the pinned one waits, so the events right behind it join its one run.
+    expect(h.started.map((turn) => turn.threadId)).toEqual(["thread-1"]);
+    expect(h.manager.listRuns().find((run) => run.id === pinned.id)?.status).toBe("queued");
+    expect(h.manager.listRuns().find((run) => run.id === pinned.id)?.retryAt).toBe(h.options.now!() + APP_EVENT_JOIN_WINDOW_MS);
+    void loose;
+    done(h, "thread-1");
+    h.setNow(h.options.now!() + APP_EVENT_JOIN_WINDOW_MS);
+    await h.manager.tick();
+    expect(h.started.map((turn) => turn.threadId)).toEqual(["thread-1", "main"]);
   });
 
   it("refuses a run whose pinned chat is gone, without creating any chat", async () => {
