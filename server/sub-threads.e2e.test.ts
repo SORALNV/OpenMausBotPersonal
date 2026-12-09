@@ -8,10 +8,12 @@ import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-omb.ts";
 
 type Entry = { step?: { tool: string }; response: any };
-type Turn = { botId: string; threadId: string; model?: string; evidence: Entry[] };
+type Turn = { botId: string; threadId: string; model?: string; planKey?: string; evidence: Entry[] };
 
 it("gives a bot four hidden sub-threads of its own and never shows them to the person", async () => {
-  const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, { scripted: true }, ["codex"]);
+  // The sub-thread policy's own workers: luna is what a create falls to with no Mistral engine in the house, and sol is
+  // what a create may name outright. Neither is in codex's catalog until the fixture is told to offer it.
+  const fixture = await launchVerificationServer({ FAKE_CODEX_LUNA: "1", FAKE_CODEX_SOL: "1" }, undefined, undefined, undefined, undefined, { scripted: true }, ["codex"]);
   const planPath = join(fixture.info.dataDir, "room-plan.json");
   const turns = () => existsSync(`${planPath}.evidence.jsonl`)
     ? readFileSync(`${planPath}.evidence.jsonl`, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Turn)
@@ -30,14 +32,16 @@ it("gives a bot four hidden sub-threads of its own and never shows them to the p
   let plan: { script: unknown[] };
   /** One turn of the bot in its main conversation; the script entry is spent when its turn ends. */
   const turn = async (match: string, steps: unknown[]): Promise<Entry[]> => {
-    const main = () => turns().filter((line) => line.threadId === scout.activeTaskId);
-    const before = main().length;
+    // The turn this call scripted, not whichever line came last: the fixture records an unmatched turn (a retry the app
+    // sends behind a failed one, say) as a line of its own with no evidence, so counting lines can read that line as the
+    // answer. A scripted turn never records one when it fails, so waiting for it here fails the test rather than hiding it.
+    const mine = () => turns().filter((line) => line.threadId === scout.activeTaskId && line.planKey === match);
     plan.script.push({ key: match, match: [match], steps, reply: "Done." });
     writeFileSync(planPath, JSON.stringify({ [scout.id]: plan }));
     await cli("send", "--bot", scout.id, "--task", scout.activeTaskId, "--text", match);
-    await expect.poll(() => main().length, { timeout: 20_000 }).toBe(before + 1);
+    await expect.poll(() => mine().length, { timeout: 20_000 }).toBe(1);
     await cli("wait", "--bot", scout.id, "--task", scout.activeTaskId, "--timeout", "30");
-    return main().at(-1)!.evidence;
+    return mine()[0].evidence;
   };
   const said = (entries: Entry[], tool: string, at = 0) => entries.filter((entry) => entry.step?.tool === tool).at(at)!.response.result.content[0].text as string;
   const personTasks = async (botId: string) => ((await api("GET", "/api/bots")).bots.find((bot: any) => bot.id === botId) as any).tasks;
