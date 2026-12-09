@@ -11987,6 +11987,10 @@ describe("harness HTTP API", () => {
       // While every bot is idle (the loopback-only section move refuses while any works; the runs below leave a hung
       // fixture turn behind), move the teammate out of the Chief's department.
       expect((await api("PATCH", `/api/bots/${teammate.id}`, { section: "Private routine work" })).status).toBe(200);
+      // The report reaches the Chief through its authority over that department (incidents.ts chiefForBot). Moving a bot
+      // there grants it only to a Chief in charge of every department already: a store that has been through other
+      // departments leaves it out, so give it here.
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { managedSections: ["Private routine work"], acknowledgePeerScope: true })).status).toBe(200);
       expect((await api("PATCH", `/api/bots/${teammate.id}`, {
         modelSelection: { instanceId: "ghost", model: "unavailable-fixture" },
       })).status).toBe(200);

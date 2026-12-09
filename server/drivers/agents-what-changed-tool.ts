@@ -20,7 +20,7 @@ export async function callWhatChangedTool(args: Json, context: ToolCallContext):
 
 export const WHAT_CHANGED_TOOL_DEFINITION = {
   name: WHAT_CHANGED_TOOL,
-  description: "What differs between a text and its edit: sentences changed ([-old-]{+new+}), added, removed, moved. Use before saying what you changed.",
+  description: "What differs between a text and its edit: sentences changed, added, removed, moved. Use before saying what you changed.",
   inputSchema: {
     type: "object",
     additionalProperties: false,

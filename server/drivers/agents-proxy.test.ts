@@ -674,6 +674,7 @@ describe("agents-proxy MCP surface", () => {
       "run_workflow",
       "workflow_edit",
       "start_thread",
+      "sub_threads",
       "burst",
       "list_models",
       "vm_exec",

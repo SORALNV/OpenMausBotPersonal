@@ -23,12 +23,14 @@ const PROFILES: Record<string, Record<string, string>> = {
 PROFILES.board = { ...PROFILES.fullest!, OMB_TEAM_BOARD: "1" };
 const DEFER = { [DEFER_TOOLS_ENV]: "1" };
 
-/** Bytes Claude Code sends up front for the agents server when the budget was last set; each may move at most 2%. */
+/** Bytes Claude Code sends up front for the agents server when the budget was last set; each may move at most 2%.
+ * These names include the personal build's own tools (sub_threads, the MCP server tools), which this catalog lists
+ * beyond upstream's. */
 const UP_FRONT_BASELINE: Record<string, { whole: number; deferred: number }> = {
-  default: { whole: 3896, deferred: 1386 },
-  specialist: { whole: 1495, deferred: 1214 },
-  fullest: { whole: 3896, deferred: 1747 },
-  board: { whole: 3896, deferred: 1820 },
+  default: { whole: 3966, deferred: 1494 },
+  specialist: { whole: 1520, deferred: 1322 },
+  fullest: { whole: 3966, deferred: 1855 },
+  board: { whole: 3966, deferred: 1928 },
 };
 
 const listed = (env: Record<string, string>) => agentsToolList(env).listed as Array<{ name: string; description: string; inputSchema: unknown; _meta?: Record<string, unknown> }>;

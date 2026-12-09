@@ -1490,7 +1490,7 @@
     },
     {
       "name": "what_changed",
-      "description": "What differs between a text and its edit: sentences changed ([-old-]{+new+}), added, removed, moved. Use before saying what you changed.",
+      "description": "What differs between a text and its edit: sentences changed, added, removed, moved. Use before saying what you changed.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

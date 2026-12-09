@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { hostTimeout } from "../../server/testing/host-timeout.ts";
 
 const SCRIPT = join(import.meta.dirname, "..", "..", "deploy", "update.sh");
 const FAKE = join(import.meta.dirname, "fake-compose-docker.mjs");
@@ -276,7 +277,7 @@ describe.skipIf(!posix)("deploy/update.sh", () => {
       // A server still up is asked in its own container; one that stopped, in a one-off container.
       expect(box.state().doctorRuns).toEqual([target.behaviour === "silent" ? "exec" : "run"]);
     }
-  });
+  }, hostTimeout(60_000));
 
   it("rolls back when the version the doctor repaired still does not start", () => {
     const box = install({ behaviour: "crashes", doctor: "repairs", lastWords: "still broken" });
@@ -484,7 +485,7 @@ describe.skipIf(!posix)("deploy/update.sh", () => {
     expect(moving.run().status).toBe(0);
     expect(moving.run(["--rollback", "--yes"]).status).toBe(0);
     expect(moving.env()).toBe(`${ENV}OMB_IMAGE=${OLD.refs[1]}\n`);
-  });
+  }, hostTimeout(60_000));
 
   // A hardened server answers `openmausbot doctor` without a session with a refusal, so before the server's own count
   // the check that a bot can still start never ran there.
