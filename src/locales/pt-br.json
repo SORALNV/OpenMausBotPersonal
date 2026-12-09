@@ -13734,5 +13734,6 @@
   "media.zoomReset": "Zoom {zoom}%: voltar ao tamanho ajustado",
   "media.loadFailed": "O visualizador não carregou. Feche e tente de novo.",
   "server.subThread.ownerStopped": "Sub-thread \"{title}\" stopped without finishing: {detail}. Read what it did with session_read, then start it again with sub_threads if it should finish.",
-  "server.subThread.ownerStoppedAgain": "Sub-thread \"{title}\" stopped again after its automatic restart: {detail}. Read what it did with session_read, then start it again with sub_threads if it should finish."
+  "server.subThread.ownerStoppedAgain": "Sub-thread \"{title}\" stopped again after its automatic restart: {detail}. Read what it did with session_read, then start it again with sub_threads if it should finish.",
+  "activity.tool.team.subThreads": "Sub-threads"
 }
