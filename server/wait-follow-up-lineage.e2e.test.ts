@@ -149,6 +149,8 @@ describe("a personal Cloud only its owner has used", () => {
       .toMatchObject({ status: 403, body: { error: WAIT_MESSAGES.notPerson } });
     const outside = await at.routineMadeIn(scout.id, hookThread, "routine-after-webhook");
     expect(writers()[outside.id]).toBe(CLOUD_OUTSIDE_KEY);
+    // This build admits one background execution per bot, so the webhook's own turn ends before the routine's run starts.
+    await at.finish(scout.id, mate.id);
     expect((await outside.started()).status).toBe(201);
     expect(confined(await turnWith("routine-after-webhook"))).toBe(true);
     await at.finish(scout.id, mate.id);
