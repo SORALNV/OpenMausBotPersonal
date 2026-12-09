@@ -92,8 +92,11 @@ describe("a native Antigravity CLI session's own tools", () => {
     const session = shown(lists);
     expect(session.fits).toBe(true);
     expect(cliDrops(session.lists.flatMap((list) => list.tools), CLI_DROP_FLOOR)).toEqual([]);
-    // Every tool description of 500 characters or less still whole: shorter means the lists grew; look before lowering.
-    expect(session.lists[0]!.level.tools).toBeGreaterThanOrEqual(500);
+    // Every tool description of 430 characters or less still whole: the Personal build's three own tools
+    // (sub_threads with the worker-chain policy, manage_mcp_access, add_mcp_server) carry the policy text, so the
+    // default Chief keeps a lower ceiling whole than upstream's 500. Shorter than this means the lists grew again:
+    // look before lowering.
+    expect(session.lists[0]!.level.tools).toBeGreaterThanOrEqual(430);
   });
 
   it("even with every own server and the fullest Chief, the CLI's largest-first drop never takes a protected tool", () => {

@@ -19,6 +19,8 @@ describe("the server's bundle of the language packs", () => {
     expect(code).toContain("Sent to the MausBot team");
     expect(code).not.toContain("notice.openFailed");
     // About 55 KB of server lines per language (up to 19 packs plus English); every screen of one pack alone is over 1 MB.
-    expect(code.length).toBeLessThan(1_200_000);
+    // The Personal build's own server lines (the worker chain, mail approval, the section wall) add about 1.5 KB across
+    // every pack; the guard still holds as before, one pack's screens alone being far past this.
+    expect(code.length).toBeLessThan(1_210_000);
   });
 });

@@ -85,6 +85,12 @@ function plan(servers: AcpMcpServer[], recordsDir: string, env: NodeJS.ProcessEn
   return { planned: withSessionToolBudget(servers, ANTIGRAVITY_CLI_TOOL_BUDGET, { env, recordsDir, log: (line) => logged.push(line) }), logged };
 }
 
+// The Personal build's three own tools (sub_threads and its worker-chain policy, manage_mcp_access, add_mcp_server)
+// are part of what the own lists leave at their shortest, so the relayed composio server gets a smaller share than
+// upstream's and leaves out its largest tools first: the two Photos batch uploads on a full session. Protected and
+// every own tool still keep their place, and the engine's own cut still finds nothing left to take.
+const PERSONAL_RELAY_DROPS = ["GOOGLEPHOTOS_BATCH_ADD_MEDIA_ITEMS", "GOOGLEPHOTOS_BATCH_CREATE_MEDIA_ITEMS"] as const;
+
 describe("the session's tool budget over every server", () => {
   const session = [agents, harness("browser"), harness("data"), composio];
 
@@ -105,7 +111,8 @@ describe("the session's tool budget over every server", () => {
     expect(share).toBeGreaterThanOrEqual(UNKNOWN_LIST_RESERVE);
     const lists = shown(planned);
     expect(Object.fromEntries(Object.entries(lists).map(([server, tools]) => [server, tools.map((tool) => tool.name)])))
-      .toEqual({ ...Object.fromEntries(Object.entries(OWN).map(([server, tools]) => [server, tools.map((tool) => tool.name)])), composio: LISTS.composio!.map((tool) => tool.name) });
+      .toEqual({ ...Object.fromEntries(Object.entries(OWN).map(([server, tools]) => [server, tools.map((tool) => tool.name)])),
+        composio: LISTS.composio!.map((tool) => tool.name).filter((name) => !PERSONAL_RELAY_DROPS.includes(name as never)) });
     expect(cliDrops(flat(lists), CLI_DROP_FLOOR)).toEqual([]);
   });
 
@@ -114,10 +121,10 @@ describe("the session's tool budget over every server", () => {
     shown(plan(session, recordsDir).planned);
     const { planned } = plan(session, recordsDir);
     const lists = shown(planned);
-    expect(flat(lists)).toHaveLength(Object.values(OWN).flat().length + LISTS.composio!.length);
+    expect(flat(lists)).toHaveLength(Object.values(OWN).flat().length + LISTS.composio!.length - PERSONAL_RELAY_DROPS.length);
     expect(cliDrops(flat(lists), CLI_DROP_FLOOR)).toEqual([]);
     for (const [server, tools] of Object.entries(lists)) {
-      const before = server in OWN ? OWN[server]! : LISTS[server]!;
+      const before = server in OWN ? OWN[server]! : LISTS[server]!.filter((tool) => !PERSONAL_RELAY_DROPS.includes(tool.name as never));
       tools.forEach((tool, index) => {
         expect(tool.name).toBe(before[index]!.name);
         expect((tool.inputSchema as { required?: unknown }).required).toEqual((before[index]!.inputSchema as { required?: unknown }).required);
@@ -135,11 +142,12 @@ describe("the session's tool budget over every server", () => {
       const lists = shown(planned);
       expect(lists.workspace!.map((tool) => tool.name)).toEqual(["search_tools", "describe_tool", "call_tool"]);
       for (const [server, tools] of Object.entries(OWN)) expect(lists[server]!.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
-      // The relay gets what the own servers leave. That is all its tools but at most one: the browser's script tool
-      // took the room the last one had (about 330 bytes even at its shortest).
+      // The relay gets what the own servers leave. That is all its tools but a few: the browser's script tool
+      // (about 330 bytes even at its shortest) and the Personal build's own tools, whose policy text costs the
+      // Photos batch uploads their seats.
       const relayed = lists.composio!.map((tool) => tool.name);
       expect(relayed).toEqual(LISTS.composio!.map((tool) => tool.name).filter((name) => relayed.includes(name)));
-      expect(LISTS.composio!.length - relayed.length).toBeLessThanOrEqual(1);
+      expect(LISTS.composio!.length - relayed.length).toBeLessThanOrEqual(1 + PERSONAL_RELAY_DROPS.length);
       expect(cliDrops(flat(lists), CLI_DROP_FLOOR)).toEqual([]);
       expect(logged[0]).toBe("[mcp] this session's MCP tools are over the 55000-byte tool budget, so workspace is served through a tool search");
     } finally {
