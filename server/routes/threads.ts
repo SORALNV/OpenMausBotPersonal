@@ -26,7 +26,7 @@ import {
   canOpenOutsideWorkspaceMessageFile, listMessageFolder, MESSAGE_FILE_DOWNLOAD_MAX_BYTES, MESSAGE_FILE_MAX_BYTES, messageAttachmentName, messageFileDisposition, messageFileDownloadName, messageFolderEntryName,
   messageImageTargetAt, messageReferencesFile, openMessageFile, openMessageFolderEntry, openOutsideWorkspaceMessageFile, referencedFileName,
 } from "../message-file.ts";
-import { ownerOrAdmin, resolveRequestAuth, type RequestAuth, type ResolveOptions } from "../request-auth.ts";
+import { fromPairedDevice, ownerOrAdmin, resolveRequestAuth, type RequestAuth, type ResolveOptions } from "../request-auth.ts";
 import type { queuedSteerSnapshot } from "../steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "../store.ts";
 import { answerAsleep, backgroundWhileAsleep } from "../cloud-power.ts";
@@ -122,7 +122,11 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
       const tail = pageSize(url.searchParams.get("tail"));
       if (tail === null) return json(res, 400, { error: "tail must be a non-negative whole number" });
       const open = new Set(url.searchParams.get("open")?.split(",") ?? []);
-      const shownBots = (deps.botOrderFor?.(auth, store.bots) ?? store.bots).filter((bot) => visible.bot(bot.id));
+      // The Personal build's phone honors the sidebar's rule for the place's own MausBot: the desktop keeps it off
+      // the sidebar behind sidebarHidden, and a paired phone hides the same helper instead of listing a bot the
+      // person cannot delete. Desktop requests keep the full list, where a search can still reach the helper.
+      const hiddenHelper = process.env.OMB_PERSONAL_BUILD === "1" && fromPairedDevice(req, auth);
+      const shownBots = (deps.botOrderFor?.(auth, store.bots) ?? store.bots).filter((bot) => visible.bot(bot.id) && !(hiddenHelper && bot.defaultBot && bot.sidebarHidden));
       const queued = publicBotQueuedMessages();
       const cursor = deps.streamCursor?.();
       return json(res, 200, {
