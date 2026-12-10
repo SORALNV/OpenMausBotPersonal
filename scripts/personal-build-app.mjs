@@ -35,7 +35,9 @@ rmSync(join(repo, "dist-server"), { recursive: true, force: true });
 run(join(repo, "node_modules/.bin/tsc"), ["-p", "tsconfig.server.build.json"]);
 run(process.execPath, ["scripts/bundle-server.mjs"]);
 run(join(repo, "node_modules/.bin/tsc"), ["-p", "tsconfig.companion.build.json"]);
-run(process.execPath, ["scripts/mark-module-scope.mjs", "dist-companion"]);
+// Upstream 0.1.200 bundles the companion (its ws relay transport included) into one file; the old
+// mark-module-scope copy left `ws` behind and the phone's relay client crashed on launch.
+run(process.execPath, ["scripts/bundle-companion.mjs"]);
 run(process.execPath, ["node_modules/vite/bin/vite.js", "build"], { ...process.env, VITE_OMB_PERSONAL: "1" });
 run(process.execPath, ["electron/build-speech-helper.mjs"]);
 mkdirSync(build, { recursive: true, mode: 0o700 });
