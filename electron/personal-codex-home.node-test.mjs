@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { preparePersonalCodexHome } from "./personal-codex-home.mjs";
@@ -12,6 +12,12 @@ function fixture(run) {
   writeFileSync(join(loginHome, "auth.json"), "synthetic-before", { mode: 0o600 });
   try { run({ root, loginHome, directory }); } finally { rmSync(root, { recursive: true, force: true }); }
 }
+
+const chatgpt = (accountId, lastRefresh, loginOwnerId) => JSON.stringify({
+  auth_mode: "chatgpt",
+  last_refresh: lastRefresh,
+  tokens: { account_id: accountId, ...(loginOwnerId && { login_owner_id: loginOwnerId }) },
+});
 
 test("separates native state and follows a replaced login without copying credentials or config", () => fixture(options => {
   const { loginHome, directory } = options;
@@ -64,4 +70,91 @@ test("leaves source sign-out intact and follows a later source sign-in", () => f
   writeFileSync(auth, "new-sign-in", { mode: 0o600 });
   preparePersonalCodexHome(options);
   assert.equal(readFileSync(join(options.directory, "auth.json"), "utf8"), "new-sign-in");
+}));
+
+test("promotes newer credentials of the same ChatGPT account and reattaches the shared login", () => fixture(options => {
+  const { loginHome, directory } = options;
+  const auth = join(loginHome, "auth.json"), link = join(directory, "auth.json");
+  writeFileSync(auth, chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  rmSync(link);
+  writeFileSync(link, chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  const promoted = lstatSync(auth);
+  assert(promoted.isFile() && promoted.nlink === 1);
+  if (process.platform !== "win32") assert.equal(promoted.mode & 0o777, 0o600);
+  assert.equal(JSON.parse(readFileSync(auth, "utf8")).last_refresh, "2026-02-01T00:00:00.000Z");
+  assert(lstatSync(link).isSymbolicLink());
+  assert.equal(readFileSync(link, "utf8"), readFileSync(auth, "utf8"));
+  assert(!readdirSync(loginHome).some(name => name.endsWith(".tmp")));
+  assert(!readdirSync(directory).some(name => name.endsWith(".tmp")));
+}));
+
+test("keeps the shared login when the detached file is older or equally fresh", () => fixture(options => {
+  const { loginHome, directory } = options;
+  const auth = join(loginHome, "auth.json"), link = join(directory, "auth.json");
+  writeFileSync(auth, chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  rmSync(link);
+  writeFileSync(link, chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  assert.equal(readFileSync(auth, "utf8"), chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"));
+  assert(lstatSync(link).isSymbolicLink());
+  rmSync(link);
+  writeFileSync(link, chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  assert.equal(readFileSync(auth, "utf8"), chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"));
+  assert(lstatSync(link).isSymbolicLink());
+}));
+
+test("refuses a detached file for a different ChatGPT account without touching either file", () => fixture(options => {
+  const { loginHome, directory } = options;
+  const auth = join(loginHome, "auth.json"), link = join(directory, "auth.json");
+  writeFileSync(auth, chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  rmSync(link);
+  writeFileSync(link, chatgpt("synthetic-other", "2026-02-01T00:00:00.000Z"), { mode: 0o600 });
+  assert.throws(() => preparePersonalCodexHome(options), /detached/);
+  assert.equal(readFileSync(auth, "utf8"), chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z"));
+  assert.equal(readFileSync(link, "utf8"), chatgpt("synthetic-other", "2026-02-01T00:00:00.000Z"));
+  const still = lstatSync(link);
+  assert(still.isFile() && !still.isSymbolicLink());
+}));
+
+test("refuses a detached file with a different login owner of the same account", () => fixture(options => {
+  const { loginHome, directory } = options;
+  const auth = join(loginHome, "auth.json"), link = join(directory, "auth.json");
+  writeFileSync(auth, chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z", "synthetic-owner-1"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  rmSync(link);
+  writeFileSync(link, chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z", "synthetic-owner-2"), { mode: 0o600 });
+  assert.throws(() => preparePersonalCodexHome(options), /detached/);
+  assert.equal(readFileSync(auth, "utf8"), chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z", "synthetic-owner-1"));
+  assert.equal(readFileSync(link, "utf8"), chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z", "synthetic-owner-2"));
+  assert(!lstatSync(link).isSymbolicLink());
+}));
+
+test("refuses a detached file when the shared login is absent", () => fixture(options => {
+  const { loginHome, directory } = options;
+  const auth = join(loginHome, "auth.json"), link = join(directory, "auth.json");
+  writeFileSync(auth, chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  rmSync(auth); rmSync(link);
+  writeFileSync(link, chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"), { mode: 0o600 });
+  assert.throws(() => preparePersonalCodexHome(options), /detached/);
+  assert.equal(readFileSync(link, "utf8"), chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"));
+  assert.throws(() => lstatSync(auth), /ENOENT/);
+}));
+
+test("refuses a detached file that is not a private regular file", { skip: process.platform === "win32" }, () => fixture(options => {
+  const { loginHome, directory } = options;
+  const auth = join(loginHome, "auth.json"), link = join(directory, "auth.json");
+  writeFileSync(auth, chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z"), { mode: 0o600 });
+  preparePersonalCodexHome(options);
+  rmSync(link);
+  writeFileSync(link, chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"), { mode: 0o644 });
+  assert.throws(() => preparePersonalCodexHome(options), /detached/);
+  assert.equal(readFileSync(auth, "utf8"), chatgpt("synthetic-account", "2026-01-01T00:00:00.000Z"));
+  assert.equal(readFileSync(link, "utf8"), chatgpt("synthetic-account", "2026-02-01T00:00:00.000Z"));
+  assert(!lstatSync(link).isSymbolicLink());
 }));
