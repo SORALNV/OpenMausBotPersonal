@@ -9,6 +9,7 @@ import { peerName } from "../peer-roster.ts";
 import { callCardTool, CARD_TOOL_NAMES } from "./agents-call-cards.ts"; import { callSubThreadsTool } from "./agents-sub-threads.ts";
 import { callTriggerTool, TRIGGER_TOOL_NAMES } from "./agents-call-triggers.ts";
 import { catalogProfileFromEnv, fullInputSchema, SHARED_COMPUTER_TOOL_NAMES } from "./agents-catalog.ts";
+import { isMainThreadGatedTool, mainThreadToolRefusal } from "./agents-main-thread-gate.ts";
 import { harnessClientFromEnv } from "./agents-client.ts";
 import type { HarnessClient, Json } from "./agents-client.ts";
 import { memoryMovedText, memorySavedText, memorySearchText, threadReadText, threadsListText } from "./memory-search-text.ts";
@@ -42,6 +43,8 @@ export interface ToolCallContext {
   externalRuntime: boolean;
   // Presentation only: the server still authenticates and scopes every call.
   sharedComputers: boolean;
+  /** A Personal build's main thread: the heavy tools are refused here, however the call reaches it. */
+  mainThread?: boolean;
   client: HarnessClient;
 }
 
@@ -58,6 +61,7 @@ export function toolCallContextFromEnv(env: NodeJS.ProcessEnv): ToolCallContext 
     threadId: env.OMB_THREAD_ID ?? "",
     externalRuntime: env.OMB_EXTERNAL_RUNTIME === "1",
     sharedComputers: profile.sharedComputers,
+    mainThread: profile.mainThread === true,
     client: harnessClientFromEnv(env),
   };
 }
@@ -179,6 +183,7 @@ function recallWhen(at: unknown, dateOnly: boolean): string {
 
 export async function callTool(called: string, input: Json, context: ToolCallContext): Promise<ToolCallResult> {
   const { name, arguments: given } = resolveAgentsCall(called, input);
+  if (context.mainThread === true && isMainThreadGatedTool(name)) return { text: mainThreadToolRefusal(name), isError: true };
   const args = dropBlankArguments(name, given);
   const refused = outOfBounds(name, fullInputSchema(name), args);
   if (refused) return { text: refused, isError: true };

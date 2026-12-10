@@ -1,4 +1,5 @@
 import { toolsOffFromEnv, type ToolGroup } from "../../shared/tool-groups.ts";
+import { MAIN_THREAD_ENV } from "./agents-main-thread-gate.ts";
 
 // The OMB_* switches the harness gives the agents proxy, read into the profile agents-catalog.ts lists tools for.
 
@@ -51,6 +52,8 @@ export interface CatalogProfile {
   appHosting?: boolean;
   /** The tool groups this bot's person turned off: none of their tools is mounted. */
   toolsOff?: readonly ToolGroup[];
+  /** A Personal build's main thread: the heavy tools live on its sub-threads (agents-main-thread-gate.ts). Absent means off. */
+  mainThread?: boolean;
 }
 
 /** Everything is off unless the harness says "1". */
@@ -80,5 +83,6 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     meetings: env.OMB_MEETINGS === "1",
     appHosting: env.OMB_APP_HOSTING === "1",
     toolsOff: toolsOffFromEnv(env.OMB_TOOLS_OFF),
+    ...(env[MAIN_THREAD_ENV] === "1" ? { mainThread: true } : {}),
   };
 }

@@ -8,6 +8,7 @@ import { TOOL_BRIDGE_ENV, createToolBridge } from "./agents-bridge.ts";
 import { availableTools, catalogProfileFromEnv } from "./agents-catalog.ts";
 import { DEFER_TOOLS_ENV, withDeferMarks } from "./agents-claude-defer.ts";
 import { callTool, capResult, toolCallContextFromEnv } from "./agents-call.ts";
+import { isMainThreadGatedTool, mainThreadToolRefusal } from "./agents-main-thread-gate.ts";
 import { sendToolReceipt } from "./agents-timing.ts";
 import type { Json } from "./agents-client.ts";
 import { capToolListResult, toolLimitFromEnv } from "../tool-count-limit.ts";
@@ -60,7 +61,8 @@ export function agentsMcp(env: NodeJS.ProcessEnv): (msg: Json) => Promise<Json |
         const runs = resolveAgentsCall(name, args).name;
         if (!available.some((t) => t.name === runs)) {
           // A name written into use_tool fails the call, not the protocol: the chat runtime ends a turn on a protocol error.
-          const unknown = `Unknown tool: ${name}`;
+          // On a main thread a heavy tool says where it lives instead, so the model hands the work on rather than retrying.
+          const unknown = context.mainThread === true && isMainThreadGatedTool(runs) ? mainThreadToolRefusal(runs) : `Unknown tool: ${name}`;
           return bridged ? textResult(id, unknown, true) : rpcErr(id, -32602, unknown);
         }
         const startedAt = Date.now();

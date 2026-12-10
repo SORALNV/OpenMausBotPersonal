@@ -128,6 +128,7 @@ const APPLIES_OUTCOME = APPLIES_AT_ONCE + " It never raises another bot's execut
 
 
 import { ADD_MCP_SERVER_TOOL, MANAGE_MCP_ACCESS_TOOL, SUB_THREADS_TOOL } from "./agents-personal-tools.ts";
+import { isMainThreadGatedTool, MAIN_THREAD_SUB_THREADS_NOTE } from "./agents-main-thread-gate.ts";
 
 const TOOL_DEFINITIONS = [
   {
@@ -912,7 +913,12 @@ export function availableTools(profile: CatalogProfile) {
         ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { surface: NO_LOCAL_VM_SURFACE } } }
         : tool)
       : tools;
-  return placed.map((tool) => ({ ...tool, inputSchema: advertisedSchema(tool.inputSchema, tool.description) }));
+  const kept = profile.mainThread === true
+    ? placed.filter((tool) => !isMainThreadGatedTool(tool.name)).map((tool) => tool.name === "sub_threads"
+      ? { ...tool, description: tool.description + MAIN_THREAD_SUB_THREADS_NOTE }
+      : tool)
+    : placed;
+  return kept.map((tool) => ({ ...tool, inputSchema: advertisedSchema(tool.inputSchema, tool.description) }));
 }
 
 const FULL_INPUT_SCHEMAS = new Map<string, unknown>([...TOOL_DEFINITIONS, ...MAUSBOT_TOOL_DEFINITIONS].map((tool) => [tool.name, tool.inputSchema]));
