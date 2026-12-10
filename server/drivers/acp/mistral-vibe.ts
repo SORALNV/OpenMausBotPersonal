@@ -39,6 +39,7 @@ export const MISTRAL_VIBE_MODELS: ModelCatalog = {
     { id: "codestral", label: "Codestral" },
     { id: "zai-glm-5-3", label: "Z.ai GLM 5.3" },
     { id: "zai-glm-5-3-flash", label: "Z.ai GLM 5.3 Flash" },
+    { id: "deepseek-v4-1-flash-1017", label: "DeepSeek V4.1 Flash" },
   ],
 };
 

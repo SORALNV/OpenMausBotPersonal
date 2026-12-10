@@ -18,22 +18,42 @@ import type { RouteContext } from "./routes/table.ts";
 
 export const MAX_SUB_THREADS = 4;
 
-/** The only workers a sub-thread may run on. The default is the cheap generalist; the next two are what a create
- * falls to when the one before is unavailable; the strong one is what a run that keeps dying escalates to
- * (chief-notices) and what a truly stuck job may be named for. Nothing else may be picked. */
+/** The only workers a sub-thread may run on. The default is the cheap generalist; the Mistral Vibe ones are the same
+ * models on the mistralVibe instance (vibe-acp) rather than on mistral; the strong one is what a run that keeps dying
+ * escalates to (chief-notices) and what a truly stuck job may be named for. Nothing else may be picked. */
 export const SUB_THREAD_MODELS = {
   default: { instanceId: "mistral", model: "zai-glm-5-3-flash" },
   deepseek: { instanceId: "mistral", model: "deepseek-v4-1-flash-1017" },
+  vibeFlash: { instanceId: "mistralVibe", model: "zai-glm-5-3-flash" },
+  vibeDeepseek: { instanceId: "mistralVibe", model: "deepseek-v4-1-flash-1017" },
+  vibeGlm: { instanceId: "mistralVibe", model: "zai-glm-5-3" },
   luna: { instanceId: "codex", model: "gpt-6-luna", effort: "max" },
   strong: { instanceId: "codex", model: "gpt-6.2-sol", effort: "high" },
 } as const;
 
-const SUB_THREAD_WORKERS = [SUB_THREAD_MODELS.default, SUB_THREAD_MODELS.deepseek, SUB_THREAD_MODELS.luna, SUB_THREAD_MODELS.strong] as const;
+/** vibe-acp's live catalog also offers its own free GLM id: only an explicit model_selection may name it. */
+const VIBE_FREE_GLM: ModelSelection = { instanceId: "mistralVibe", model: "zai-glm-5-3-flash-vibe-free" };
+
+/** Every worker a sub-thread may run on, best first: what a create falls to when every one before it is unavailable or
+ * held. */
+export const SUB_THREAD_WORKERS: readonly ModelSelection[] = [
+  SUB_THREAD_MODELS.default, SUB_THREAD_MODELS.deepseek, SUB_THREAD_MODELS.vibeFlash, SUB_THREAD_MODELS.vibeDeepseek,
+  SUB_THREAD_MODELS.vibeGlm, SUB_THREAD_MODELS.luna, SUB_THREAD_MODELS.strong,
+];
+
+const sameModel = (one: ModelSelection | undefined, other: ModelSelection | undefined): boolean =>
+  one !== undefined && other !== undefined && one.instanceId === other.instanceId && one.model === other.model;
+
+/** The workers a limit hands a sub-thread to, best first, without the one on it now: the Mistral Vibe ones come before
+ * Codex, and the strong worker never does, its credits burning too fast to be picked by a limit. */
+export function subThreadLimitBackups(current: ModelSelection | undefined): ModelSelection[] {
+  return SUB_THREAD_WORKERS.filter((worker) => !sameModel(worker, SUB_THREAD_MODELS.strong) && !sameModel(worker, current));
+}
 
 const allowedSubThreadModel = (selection: ModelSelection): boolean =>
-  SUB_THREAD_WORKERS.some((worker) => selection.instanceId === worker.instanceId && selection.model === worker.model);
+  sameModel(selection, VIBE_FREE_GLM) || SUB_THREAD_WORKERS.some((worker) => sameModel(selection, worker));
 
-const SUB_THREAD_MODEL_REFUSAL = "sub_threads runs on one of four workers: Mistral's zai-glm-5-3-flash (the default) or deepseek-v4-1-flash-1017, Codex's gpt-6-luna (max) when neither is up, or Codex's gpt-6.2-sol (effort high or xhigh) for a job that truly needs it. model_selection may not name anything else in this build.";
+const SUB_THREAD_MODEL_REFUSAL = "sub_threads runs only on its own workers: mistral's or mistralVibe's zai-glm-5-3-flash or deepseek-v4-1-flash-1017, mistralVibe's zai-glm-5-3 or zai-glm-5-3-flash-vibe-free, and codex's gpt-6-luna (max) or gpt-6.2-sol (effort high or xhigh). model_selection may not name anything else in this build.";
 
 type CheckedModelSelection =
   | { ok: true; selection: ModelSelection }
@@ -49,6 +69,8 @@ export interface SubThreadsRouteDeps {
   capability: { openedThreads: number };
   maxOpenedThreads: number;
   checkedModelSelection(raw: unknown, current?: undefined, requireAvailableModel?: boolean): CheckedModelSelection;
+  /** A worker a usage limit or a sign-out holds right now: a create that names no model skips it. */
+  held?(selection: ModelSelection): boolean;
   ownThreads: {
     refusal(selection: ModelSelection, bot: BotRecord): string | null;
   };
@@ -95,12 +117,20 @@ export async function subThreadsRoute(deps: SubThreadsRouteDeps): Promise<void> 
     }
     const explicit = body.model_selection !== undefined;
     const named = deps.checkedModelSelection(explicit ? body.model_selection : SUB_THREAD_MODELS.default, undefined, true);
-    const picked = explicit && named.ok && !allowedSubThreadModel(named.selection)
-      ? { ok: false as const, status: 400, error: SUB_THREAD_MODEL_REFUSAL }
-      : named;
-    // No explicit model: the default worker, else the next one up, never the conversation's own model.
-    const chain = !explicit && !picked.ok ? SUB_THREAD_WORKERS.slice(1).find((worker) => deps.checkedModelSelection(worker, undefined, true).ok) : undefined;
-    const chosen = chain ? { ok: true as const, selection: chain } : picked;
+    // No explicit model: the first worker that is up, can run and is not held, else the first that can (its own turn
+    // then hands over as usual), never the conversation's own model.
+    let free: ModelSelection | undefined, up: ModelSelection | undefined;
+    if (!explicit) {
+      for (const [index, worker] of SUB_THREAD_WORKERS.entries()) {
+        if (!(index === 0 ? named.ok : deps.checkedModelSelection(worker, undefined, true).ok)) continue;
+        if (deps.ownThreads.refusal(worker, from)) continue;
+        up ??= worker;
+        if (!deps.held?.(worker)) { free = worker; break; }
+      }
+    }
+    const chosen: CheckedModelSelection = explicit
+      ? (named.ok && !allowedSubThreadModel(named.selection) ? { ok: false, status: 400, error: SUB_THREAD_MODEL_REFUSAL } : named)
+      : up ? { ok: true, selection: free ?? up } : named;
     if (!chosen.ok) return json(res, 400, { error: chosen.error });
     const selfRefused = deps.ownThreads.refusal(chosen.selection, from);
     if (selfRefused) return json(res, 400, { error: selfRefused });

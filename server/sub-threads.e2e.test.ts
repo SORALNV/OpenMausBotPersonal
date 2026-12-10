@@ -11,8 +11,8 @@ type Entry = { step?: { tool: string }; response: any };
 type Turn = { botId: string; threadId: string; model?: string; planKey?: string; evidence: Entry[] };
 
 it("gives a bot four hidden sub-threads of its own and never shows them to the person", async () => {
-  // The sub-thread policy's own workers: luna is what a create falls to with no Mistral engine in the house, and sol is
-  // what a create may name outright. Neither is in codex's catalog until the fixture is told to offer it.
+  // The sub-thread policy's own workers: luna is what a create falls to with no Mistral or Mistral Vibe engine in the
+  // house, and sol is what a create may name outright. Neither is in codex's catalog until the fixture is told to offer it.
   const fixture = await launchVerificationServer({ FAKE_CODEX_LUNA: "1", FAKE_CODEX_SOL: "1" }, undefined, undefined, undefined, undefined, { scripted: true }, ["codex"]);
   const planPath = join(fixture.info.dataDir, "room-plan.json");
   const turns = () => existsSync(`${planPath}.evidence.jsonl`)
@@ -69,7 +69,7 @@ it("gives a bot four hidden sub-threads of its own and never shows them to the p
     expect(said(opened, "sub_threads", 3)).toContain("Opened sub-thread #Draft D on yourself");
     expect(said(opened, "sub_threads", 4)).toContain("the limit");
     expect(said(opened, "sub_threads", 5)).toContain('model instance "nope" is unavailable');
-    expect(said(opened, "sub_threads", 6)).toContain("one of four workers");
+    expect(said(opened, "sub_threads", 6)).toContain("runs only on its own workers");
     const list = JSON.parse(said(opened, "sub_threads", 7)) as { threads: Array<{ threadId: string; title: string; model: string }> };
     expect(list.threads.map((thread) => thread.title).sort()).toEqual(["[sub] Draft A", "[sub] Draft B", "[sub] Draft C", "[sub] Draft D"]);
     expect(list.threads.find((thread) => thread.title === "[sub] Draft B")!.model).toMatch(/GPT-6\.2 Sol/i);

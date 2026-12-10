@@ -15,7 +15,7 @@ type PersonalToolDefinition = {
 export const SUB_THREADS_TOOL: PersonalToolDefinition = {
   name: "sub_threads",
   description:
-    "Your own hidden working threads, up to 4 open at once; the person never sees them. Each runs one of four workers: Mistral's GLM-5.3 Flash by default (cheap, good at tool and code work), deepseek-v4-1-flash-1017 when that is down, Codex's GPT-6-Luna (max) when both are, or Codex's GPT-6.2-Sol for a job that truly needs it — effort high or xhigh, and only when truly stuck: its reasoning burns credits too fast to use casually. No other model may be named. A run that dies restarts on its own once, then moves up to GPT-6-Luna (max), then to GPT-6.2-Sol (high), and only then leaves a line here. create opens one with the complete first message (it will not see this conversation) — report_back true makes its result return to this conversation when it ends, otherwise read it later with session_read. list shows the open ones; delete removes one and frees its slot. Use them for parallel drafts, a second opinion from another model, or work the person need not watch.",
+    "Your own hidden working threads, up to 4 open at once; the person never sees them. Each runs its own workers, best first: Mistral's GLM-5.3 Flash (cheap, good at tool and code work), then deepseek-v4-1-flash-1017, then those two again on Mistral Vibe (mistralVibe) and its GLM-5.3, then Codex's GPT-6-Luna (max); Codex's GPT-6.2-Sol (effort high or xhigh) only for a job that truly needs it, since its reasoning burns credits too fast to use casually. No other model may be named. A run that dies restarts on its own once, then moves up to GPT-6-Luna (max), then to GPT-6.2-Sol (high), and only then leaves a line here. create opens one with the complete first message (it will not see this conversation) — report_back true makes its result return to this conversation when it ends, otherwise read it later with session_read. list shows the open ones; delete removes one and frees its slot. Use them for parallel drafts, a second opinion from another model, or work the person need not watch.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -28,7 +28,7 @@ export const SUB_THREADS_TOOL: PersonalToolDefinition = {
         additionalProperties: false,
         properties: { instanceId: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", minLength: 1 } },
         required: ["instanceId", "model"],
-        description: "create: optional ids exactly as list_models gives them — only zai-glm-5-3-flash or deepseek-v4-1-flash-1017 on mistral, or gpt-6-luna / gpt-6.2-sol on codex. Default: GLM-5.3 Flash.",
+        description: "create: optional ids exactly as list_models gives them — zai-glm-5-3-flash or deepseek-v4-1-flash-1017 on mistral or mistralVibe, zai-glm-5-3 on mistralVibe, or gpt-6-luna / gpt-6.2-sol on codex. Default: GLM-5.3 Flash.",
       },
       report_back: { type: "boolean", description: "create: true makes its result resume you here when it ends. Not in a room." },
       thread_id: { type: "string", description: "delete: the thread_id your list gave." },
@@ -119,7 +119,7 @@ export const PERSONAL_TOOL_DEFINITIONS = [SUB_THREADS_TOOL, MANAGE_MCP_ACCESS_TO
 // Used only when Gemini's whole tool list is still over its budget after every schema is at its smallest
 // (fitToolListForBudget): each keeps what the model must still get right.
 const SHORT: Readonly<Record<string, string>> = {
-  sub_threads: "Your own hidden working threads, up to 4 at once, the person never sees them. Workers: Mistral GLM-5.3 Flash by default, then deepseek-v4-1-flash-1017, then GPT-6-Luna (max); GPT-6.2-Sol (high or xhigh) only when truly stuck. No other model. A failed run retries once, then Luna (max), then Sol (high), then leaves a line here. create opens one with the full first message; report_back true resumes you here; list and delete manage the slots.",
+  sub_threads: "Your own hidden working threads, up to 4 at once, the person never sees them. Workers, best first: Mistral GLM-5.3 Flash, deepseek-v4-1-flash-1017, those two and GLM-5.3 again on mistralVibe, then GPT-6-Luna (max); GPT-6.2-Sol (high or xhigh) only when truly stuck. No other model. A failed run retries once, then Luna (max), then Sol (high), then leaves a line here. create opens one with the full first message; report_back true resumes you here; list and delete manage the slots.",
   manage_mcp_access: "本人が委任した上限内でBotごとのMCPツールを配布・解除します。最初にaction=listで委任内容を確認し、setはツール名を明示して置換、revokeは解除です。上限外は本人に依頼してください。",
   add_mcp_server: "Add an MCP server only when the person explicitly asks for it. It is saved switched off and you cannot enable, test, or change one that exists. Never ask for a key in chat: use request_credential and pass its secretRef.",
 };

@@ -93,6 +93,28 @@ describe("a sub-thread's own failure handling", () => {
     expect(line.tool?.name).toContain("stopped again after its automatic restart");
   });
 
+  it("climbs a Mistral Vibe worker's run the same way — same worker once, then luna, then sol", () => {
+    const f = fixture();
+    const sub = f.ada.tasks.find((task) => task.threadId === "ada-sub") as Record<string, unknown>;
+    sub.modelSelection = { ...SUB_THREAD_MODELS.vibeFlash };
+    f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });
+    expect(f.turnsOf("ada")).toHaveLength(1);
+    expect(f.turnsOf("ada")[0]!.text).toContain(SUB_THREAD_RETRY_LEAD);
+    expect(f.patches()).toEqual([]);
+    f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });
+    expect(f.turnsOf("ada")).toHaveLength(2);
+    expect(f.turnsOf("ada")[1]!.text).toContain(SUB_THREAD_LUNA_LEAD);
+    expect(f.patches()).toEqual([{ modelSelection: SUB_THREAD_MODELS.luna }]);
+    f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });
+    expect(f.turnsOf("ada")).toHaveLength(3);
+    expect(f.turnsOf("ada")[2]!.text).toContain(SUB_THREAD_SOL_LEAD);
+    expect(f.patches()).toEqual([{ modelSelection: SUB_THREAD_MODELS.luna }, { modelSelection: SUB_THREAD_MODELS.strong }]);
+    // The strong run fails too: the opener hears now, and nothing starts again.
+    f.notices.reportIncident({ kind: "failed", bot: f.ada as never, threadId: "ada-sub", detail: CRASH });
+    expect(f.turnsOf("ada")).toHaveLength(3);
+    expect(f.linesIn("ada-main")).toHaveLength(1);
+  });
+
   it("climbs straight from luna to sol when the worker was created on luna, and never past sol", () => {
     const f = fixture();
     const sub = f.ada.tasks.find((task) => task.threadId === "ada-sub") as Record<string, unknown>;
