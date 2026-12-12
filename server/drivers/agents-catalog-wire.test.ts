@@ -91,6 +91,7 @@ const CHIEF_SKILLS_TARGET = " A Chief of Staff may switch teammates' skills in o
 const TEAMWORK_TOOLS = ["list_room_targets", "coordinate_bots", "assignment_status", "list_bots", "list_rooms", "list_threads", "close_thread", "start_thread", "post_to_room"];
 const MAUSBOT_TOOLS = ["list_unread_notifications", "mark_notifications_read"];
 const BOARD_TOOLS = ["board_add", "board_list", "board_update"];
+const ROOM_ONLY_TOOLS = ["room_plan"];
 /** MausBot's tools may make its list at most this much longer than the same Chief's without them. */
 const MAUSBOT_ADDS = 0.02;
 const RESEARCH_TOOLS = ["x_search", "research_search", "research_endpoint", "research_call"];
@@ -125,15 +126,15 @@ const BUDGET_BASELINE: Record<string, number> = {
   "skills+shared+voice+x": 81514,
   "skills+shared+voice+x+team": 81514,
   "default+no-computer-pick": 68343,
-  "default+room": 63736,
-  "non-chief+room": 55202,
+  "default+room": 65501,
+  "non-chief+room": 56967,
   "skills+shared+voice+x+team+images": 83832,
   "default+images": 71873,
   "skills+shared+voice+x+team+images+hosting": 85756,
   "default+hosting": 71479,
   "default+tools-off": 64733,
   "skills+shared+voice+x+team+board": 83603,
-  "default+room+board": 65825,
+  "default+room+board": 67590,
   "skills+teammates-off": 73794,
   "skills+shared+voice+x+team+images+hosting+video": 87681,
   "default+video": 71480,
@@ -254,6 +255,7 @@ describe("agents proxy tools/list golden", () => {
         if (profile.env.OMB_NATIVE_CONNECT === "1" && tool.name === "native_connect") continue;
         if (profile.env.OMB_TEAMMATE_SKILLS === "0" && tool.name === "skill_manage") continue;
         if (profile.env.OMB_TEAM_BOARD === "1" && BOARD_TOOLS.includes(tool.name)) continue;
+        if (profile.env.OMB_ROOM === "1" && ROOM_ONLY_TOOLS.includes(tool.name)) continue;
         expect(JSON.stringify(tool), `${name}: ${tool.name}`).toBe(full.get(tool.name));
       }
     }
@@ -435,7 +437,9 @@ describe("agents proxy tools/list golden", () => {
     const names = (name: string) => toolsOf(wires[name]!).map((tool) => tool.name);
     expect(names("default+no-computer-pick")).toEqual(names("default").filter((tool) => tool !== "select_computer"));
     for (const name of ["default", "non-chief"]) {
-      expect(names(`${name}+room`), name).toEqual(names(name).filter((tool) => !["select_computer", "wait_until", "list_waits", "cancel_wait", "check_back", "burst", "rename_thread", "set_main_thread", "chat_folders"].includes(tool)));
+      const expected = names(name).filter((tool) => !["select_computer", "wait_until", "list_waits", "cancel_wait", "check_back", "burst", "rename_thread", "set_main_thread", "chat_folders"].includes(tool))
+        .flatMap((tool) => tool === "react" ? [tool, ...ROOM_ONLY_TOOLS] : [tool]);
+      expect(names(`${name}+room`), name).toEqual(expected);
     }
     for (const [name, profile] of Object.entries(PROFILES)) {
       expect(names(name).includes("select_computer"), name).toBe(profile.env.OMB_COMPUTER_SELECTION === "1");
