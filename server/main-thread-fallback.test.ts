@@ -4,7 +4,7 @@ import { MAIN_THREAD_LAST_RESORT, mainThreadFallback, normalizeMainThreadFallbac
 
 const LUNA = { instanceId: "codex", model: "gpt-6-luna", effort: "max" };
 const HYDROGEN = { instanceId: "antigravity", model: "gemini-4-hydrogen", variant: "high" };
-const VIBE_GLM = { instanceId: "mistralVibe", model: "zai-glm-5-3" };
+const VIBE_GLM = { instanceId: "mistralVibe", model: "zai-glm-5-3-flash" };
 
 describe("the two main-thread model pairs", () => {
   it("names luna (max) behind hydrogen, and hydrogen (high) behind luna", () => {

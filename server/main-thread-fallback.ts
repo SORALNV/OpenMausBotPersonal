@@ -6,8 +6,11 @@
 import type { ModelSelection } from "../shared/wire.ts";
 import type { Store } from "./store.ts";
 
-/** Behind the pair: the person's Vibe quota, the last resort that keeps the main thread's chain from running dry. */
-export const MAIN_THREAD_LAST_RESORT: ModelSelection = { instanceId: "mistralVibe", model: "zai-glm-5-3" };
+/** Behind the pair: the person's Vibe quota, the last resort that keeps the main thread's chain from running dry.
+ * The Flash worker, not the full GLM 5.3: what falls this far is a day's ordinary work, the cheap output spends the
+ * Vibe quota slowest, and Flash still reads images while the full model does not, so a bot on its last resort stays
+ * able to see what the person sends it. */
+export const MAIN_THREAD_LAST_RESORT: ModelSelection = { instanceId: "mistralVibe", model: "zai-glm-5-3-flash" };
 
 export function mainThreadFallback(main: ModelSelection | undefined): ModelSelection | undefined {
   if (main?.instanceId === "antigravity" && main.model === "gemini-4-hydrogen") return { instanceId: "codex", model: "gpt-6-luna", effort: "max" };
