@@ -236,6 +236,45 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(seen.mcpReadyAtTurnStart).toBe(true);
   });
 
+  it("cold-starts an ephemeral room thread from the full window without trying to resume it", async () => {
+    await create();
+    const dump = join(scratch, "cold-ephemeral-room.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const recoveryText = "The whole room window\nUser: go on";
+    const { turnId } = await instance.adapter.sendTurn({
+      threadId: "t-cold-room", text: "only the new line", resumeCursor: "unsaved-room-thread", recoveryText, ephemeral: true,
+    });
+    await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
+    expect(calls.map((call: { method: string }) => call.method)).not.toContain("thread/resume");
+    expect(calls.find((call: { method: string }) => call.method === "thread/start").params.ephemeral).toBe(true);
+    expect(calls.find((call: { method: string }) => call.method === "turn/start").params.input).toEqual([{ type: "text", text: recoveryText }]);
+    expect(recorder.events.filter((event) => event.type === "session.started" && event.turnId === turnId)).toMatchObject([{ rebuilt: true }]);
+    expect(recorder.events.filter((event) => event.type === "runtime.notice" && event.turnId === turnId)).toEqual([]);
+  });
+
+  it("reuses a warm ephemeral thread instead of resuming it from disk", async () => {
+    const dump = join(scratch, "warm-ephemeral-room.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await create({ mode: "resume" });
+    const run = async (input: Parameters<ProviderInstance["adapter"]["sendTurn"]>[0]) => {
+      const { turnId } = await instance.adapter.sendTurn(input);
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+    };
+    const seen = () => JSON.parse(readFileSync(dump, "utf8"));
+    await run({ threadId: "t-warm-room", text: "first", ephemeral: true });
+    const { pid } = seen();
+    await run({ threadId: "t-warm-room", text: "second", resumeCursor: "codex-thread-1", recoveryText: "full room", ephemeral: true });
+    const calls = seen().calls as Array<{ method: string; params: { input?: unknown } }>;
+    expect(seen().pid).toBe(pid);
+    expect(calls.filter((call) => call.method === "thread/start")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
+    expect(calls.filter((call) => call.method === "turn/start").map((call) => call.params.input)).toEqual([
+      [{ type: "text", text: "first" }],
+      [{ type: "text", text: "second" }],
+    ]);
+  });
+
   it("stops a turn still waiting for its MCP servers without starting it", async () => {
     mkdirSync(NATIVE_DIR, { recursive: true });
     await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_READY_MS: "600000" } });
