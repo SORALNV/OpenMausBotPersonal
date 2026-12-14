@@ -155,16 +155,6 @@ export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy,
     );
   }
 
-  /** Read fresh every time; a line stamped via the HTTP API does not count, so a bot cannot re-arm the ceiling it just spent. */
-  function lastHumanRoomMessageAt(group: GroupRecord): number | undefined {
-    const messages = store.messagesFor(group.threadId);
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const message = messages[i];
-      if (message.role === "user" && message.kind === "text" && !message.via) return message.at;
-    }
-    return undefined;
-  }
-
   /** Room membership and owner-defined grants are rechecked before every post. */
   function roomPostEligibility(
     bot: BotRecord,
@@ -187,5 +177,5 @@ export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy,
     return { ok: false, status: 409, error: "that room is still being set up — it cannot receive messages yet" };
   }
 
-  return { roomRootProblem, roomHandoffProblem, roomHandoffTarget, roomSetupPending, roomTalks, laneRoomThread, roomPostEligibility, lastHumanRoomMessageAt };
+  return { roomRootProblem, roomHandoffProblem, roomHandoffTarget, roomSetupPending, roomTalks, laneRoomThread, roomPostEligibility };
 }
