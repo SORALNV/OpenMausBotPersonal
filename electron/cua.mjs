@@ -386,7 +386,9 @@ export async function startCua({ attempt = 0 } = {}) {
   }
 
   signal.throwIfAborted();
-  if (nextConnection.mode === "embedded") watchEmbeddedHost(embeddedHost, embeddedGeneration);
+  // cua-driver SDK: a pending waitForExit keeps polling and never frees what each poll allocates, so main grows to gigabytes
+  // and a full core while the driver is healthy. The Mac's socket watch sees a dead driver without it.
+  if (nextConnection.mode === "embedded" && process.platform !== "darwin") watchEmbeddedHost(embeddedHost, embeddedGeneration);
   if (nextConnection.mode === "embedded" || nextConnection.mode === "standalone") helperRestarts.started();
   if (process.platform === "win32" && nextConnection.mode === "unavailable" && !driverBlocked(nextConnection.reason) && attempt < RETRY_AFTER_MS.length) {
     retryTimer = setTimeout(() => { retryTimer = null; void startCua({ attempt: attempt + 1 }).catch(() => {}); }, RETRY_AFTER_MS[attempt]);

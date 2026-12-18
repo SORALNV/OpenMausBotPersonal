@@ -100,6 +100,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   localOriginModule.setLocalOrigin(null);
   rmSync(fixture.home, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 describe.skipIf(process.platform !== "darwin")("async standalone CUA launch (isolated commands)", () => {
@@ -243,6 +244,7 @@ describe.skipIf(process.platform !== "darwin" || Number(os.release().split(".")[
   });
 
   it("restarts a helper that died by itself and says so while it is down", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     fixture.embeddedDelays = [1, 1, 1];
     const listener = vi.fn();
     cua.setCuaStateListener(listener);
@@ -260,6 +262,7 @@ describe.skipIf(process.platform !== "darwin" || Number(os.release().split(".")[
   });
 
   it("does not restart a helper the app stopped", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     fixture.embeddedDelays = [1, 1];
     await cua.startCua();
     await expect.poll(() => typeof fixture.hosts[0].exit).toBe("function");

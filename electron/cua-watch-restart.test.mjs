@@ -5,7 +5,7 @@ import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const fixture = vi.hoisted(() => ({ home: "", alive: true, dead: new Set(), hosts: [], failStarts: 0, granted: true }));
+const fixture = vi.hoisted(() => ({ home: "", alive: true, dead: new Set(), hosts: [], failStarts: 0, granted: true, exitWaits: 0 }));
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => fixture.home }, ipcMain: { handle: () => {} } }));
 vi.mock("@trycua/cua-driver/embedded", () => ({
   EmbeddedCuaDriverHost: class {
@@ -16,8 +16,7 @@ vi.mock("@trycua/cua-driver/embedded", () => ({
       if (fixture.failStarts > 0) { fixture.failStarts -= 1; throw new Error("the driver could not start"); }
       return { socketPath: this.socket };
     }
-    // Main's exit watch (cua.mjs watchEmbeddedHost): this driver never exits, it only stops answering.
-    waitForExit() { return new Promise(() => {}); }
+    waitForExit() { fixture.exitWaits += 1; return new Promise(() => {}); }
     stop = vi.fn(async () => {});
     uniffiDestroy = vi.fn();
   },
@@ -55,7 +54,7 @@ vi.mock("./cua-restart.mjs", async (original) => {
 
 let cua;
 beforeEach(async () => {
-  Object.assign(fixture, { home: mkdtempSync(join(tmpdir(), "omb-cua-watch-")), alive: true, dead: new Set(), hosts: [], failStarts: 0, granted: true });
+  Object.assign(fixture, { home: mkdtempSync(join(tmpdir(), "omb-cua-watch-")), alive: true, dead: new Set(), hosts: [], failStarts: 0, granted: true, exitWaits: 0 });
   vi.stubEnv("OPENMAUSBOT_CUA_EMBEDDED", "1");
   vi.stubEnv("CUA_DRIVER_PATH", "/fixture/cua-driver");
   vi.resetModules();
@@ -70,6 +69,12 @@ const pause = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Darwin 24 is macOS 15: an older Mac stops at the gate before any of this.
 describe.skipIf(process.platform !== "darwin" || Number(os.release().split(".")[0]) < 24)("the Mac driver dies after it started", () => {
+  it("leaves no exit wait pending in the SDK", async () => {
+    await expect(cua.startCua()).resolves.toMatchObject({ mode: "embedded" });
+    await pause();
+    expect(fixture.exitWaits).toBe(0);
+  });
+
   it("leaves a driver that answers alone", async () => {
     await cua.startCua();
     await pause();
