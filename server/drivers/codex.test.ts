@@ -3396,6 +3396,39 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(calls.some((call: { method: string }) => call.method === "turn/start" || call.method === "thread/start")).toBe(false);
   });
 
+  it("explains an unsupported instruction update even when the current input is the full recovery prompt", async () => {
+    await create({ mode: "instructions-unsupported" });
+    const { turnId } = await instance.adapter.sendTurn({
+      threadId: "t-full-input", text: "go", system: "rules", resumeCursor: "old-session", recoveryText: "go",
+    });
+    await expect(recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId)).resolves.toMatchObject({ ok: true });
+    expect(recorder.events.filter((event) => event.type === "runtime.notice")).toMatchObject([
+      { message: expect.stringContaining("Update Codex") },
+    ]);
+  });
+
+  it.each(["instructions-unsupported", "instructions-unknown-variant"])("moves to a fresh session with the full block when native instruction updates are unsupported and recovery text is available (%s)", async (mode) => {
+    await create({ mode });
+    const dump = join(scratch, "unsupported-recovery.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const { turnId } = await instance.adapter.sendTurn({
+      threadId: "t-old-codex", text: "go", system: "rules", resumeCursor: "old-session", recoveryText: "History\nUser: earlier",
+    });
+    await expect(recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId)).resolves.toMatchObject({ ok: true });
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls as Array<{ method: string; params?: Record<string, unknown> }>;
+    expect(calls.filter((call) => call.method === "thread/start")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
+    const started = calls.find((call) => call.method === "thread/start")!;
+    expect(String(started.params?.developerInstructions)).toContain("rules");
+    const turn = calls.find((call) => call.method === "turn/start")!;
+    expect(JSON.stringify(turn.params?.input)).toContain("earlier");
+    expect(recorder.events.filter((event) => event.type === "turn.retrying")).toMatchObject([{ reason: "instruction_unsupported" }]);
+    expect(recorder.events.filter((event) => event.type === "runtime.notice")).toMatchObject([
+      { message: expect.stringContaining("cannot update instructions in an existing session") },
+    ]);
+    expect(recorder.events.some((event) => event.type === "runtime.error" && String(event.message).includes("Update Codex"))).toBe(false);
+  });
+
   it.each([
     ["resume", "codex-thread-1"],
     ["config-profile-unsupported", "codex-thread-1"],
@@ -4045,6 +4078,33 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       expect(closed.close).toBe("spawn contract changed");
       expect(closed.contractChanged).toContain(changed);
       expect(JSON.stringify(closed)).not.toContain("bearer-secret");
+    });
+
+    it("delivers the entire UTF-8 skills index and replaces every chunk when it shrinks", async () => {
+      vi.stubEnv("FAKE_CODEX_USER_AGENT", "codex_cli_rs/0.177.4");
+      await create({ mode: "resume" });
+      const room = { threadId: "large-skills", ephemeral: true, systemVolatile: "" };
+      const index = "あ".repeat(14_000) + "\n- Middle skill\n" + "𠮷".repeat(11_000) + "\n- Last skill";
+      await runTurn({ ...room, text: "first", systemStable: index, systemStableLayout: [["skills", index.length, "Skills index"]] });
+      const entries = methods("turn/start")[0]!.params.additionalContext;
+      const parts = Object.keys(entries).sort().map((key) => String(entries[key].value));
+      expect(parts.every((part) => Buffer.byteLength(part) <= 40_000)).toBe(true);
+      expect(parts.join("")).toContain(index);
+      await runTurn({ ...room, text: "second", resumeCursor: "codex-thread-1", recoveryText: "full room", systemStable: "short", systemStableLayout: [["skills", 5, "Skills index"]] });
+      expect(methods("thread/start")).toHaveLength(1);
+      const replacement = methods("turn/start")[1]!.params.additionalContext;
+      expect(Object.keys(replacement)).toEqual(["skills"]);
+      expect(replacement.skills.value).toContain("short");
+    });
+
+    it("rebuilds an older Codex room with the new skills and full history before submission", async () => {
+      await create({ mode: "resume" });
+      const room = { threadId: "legacy-skills", ephemeral: true, systemVolatile: "" };
+      await runTurn({ ...room, text: "first", systemStable: "alpha", systemStableLayout: [["skills", 5, "Skills index"]] });
+      await runTurn({ ...room, text: "second", resumeCursor: "codex-thread-1", recoveryText: "full room", systemStable: "beta", systemStableLayout: [["skills", 4, "Skills index"]] });
+      expect(methods("thread/start").at(-1)!.params.developerInstructions).toContain("beta");
+      expect(methods("turn/start").at(-1)!.params.input).toEqual([{ type: "text", text: "full room" }]);
+      expect(methods("thread/resume")).toHaveLength(0);
     });
 
     it("starts again for another native session, and never serves another conversation", async () => {
