@@ -14,7 +14,7 @@ import type { CredentialTargetId, CUSTOM_SECRET_TARGET, SecretDelivery } from ".
 import type { TeamSetupRequest } from "./team-setup.ts"; import type { DefaultBotFields, HelperIntroField } from "./default-bot.ts";
 import type { SetupCardFields } from "./setup-card.ts"; import type { BugReportField } from "./devs-report-status.ts"; import type { AccessRequestCardField, BotAccessFields } from "./bot-access.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts"; import type { SavedStepsMark } from "./saved-steps.ts";
-import type { WebhookRequestCardData } from "./webhook-request.ts"; import type { WaitCardField, WaitLineField } from "./wait-request.ts"; import type { CheckBackLineField } from "./check-back.ts"; import type { HandoffStatusField } from "./handoff-status.ts"; import type { ComputerAskField } from "./computer-ask.ts";
+import type { WebhookRequestCardData } from "./webhook-request.ts"; import type { WaitCardField, WaitLineField } from "./wait-request.ts"; import type { CheckBackLineField } from "./check-back.ts"; import type { SteerReceiptFields } from "./steer-receipt.ts"; import type { HandoffStatusField } from "./handoff-status.ts"; import type { ComputerAskField } from "./computer-ask.ts";
 import type { AppEventAttempt, AppTrigger, AppTriggerRequestCardData, AppTriggerService } from "./app-triggers.ts";
 import type { ProfileRequestCardData } from "./profile-request.ts";
 import type { ServerTextLine, ServerTextParams } from "./server-text.ts";
@@ -442,7 +442,7 @@ export type CardAnswerer = (
 export const EXCERPT_SUMMARY_HEADER = "Historical excerpts in chronological order; newer corrections override older requests. These excerpts may omit earlier details.";
 
 /** One transcript line, serialized as stored. */
-export interface WireMessage extends ServerTextLine, HelperIntroField, SetupCardFields, WaitLineField, CheckBackLineField, HandoffStatusField, BugReportField, EmailDraftField, DraftBlockField {
+export interface WireMessage extends ServerTextLine, HelperIntroField, SetupCardFields, WaitLineField, CheckBackLineField, SteerReceiptFields, HandoffStatusField, BugReportField, EmailDraftField, DraftBlockField {
   nativeOmp?: NativeOmpMessage;
   nativeCodex?: DirectCodexMessage;
   roomRequest?: { id: string; phase: "request" | "result" };
@@ -504,6 +504,8 @@ export interface WireMessage extends ServerTextLine, HelperIntroField, SetupCard
     label?: string;
     /** error rows: the reply came back; only a step the turn ran failed or wasn't allowed. */
     partial?: boolean;
+    /** error rows: queued channel lines whose reported start failure this row records, so restart recovery does not report it again. */
+    failedQueueIds?: string[];
   };
   /** A bot line a "post" webhook wrote: whoever called the webhook chose
    * its words. On a room line this also carries `from`, so the room renders
@@ -511,8 +513,6 @@ export interface WireMessage extends ServerTextLine, HelperIntroField, SetupCard
   webhookPost?: boolean;
   /** Local Google Chat delivery receipt; no credentials or raw message text. */
   googleChatEventId?: string;
-  /** user messages sent INTO a running turn (capabilities.queueing). */
-  steered?: boolean;
   /** user messages a peer bot handed to this thread's RUNNING turn: peer
    * context folded in mid-turn, never a new request. The text is stored
    * enveloped exactly as injected. */
