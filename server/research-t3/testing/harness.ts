@@ -38,12 +38,14 @@ export interface ResearchFixture {
 export async function researchFixture(options: { fake?: FakeT3Options; host?: Partial<ResearchT3HostDeps>; bots?: string[] } = {}): Promise<ResearchFixture> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "omb-research-t3-")));
   const home = join(root, "home"), data = join(root, "data"), directory = join(data, "private"), baseDir = join(home, ".t3-research");
-  mkdirSync(directory, { recursive: true, mode: 0o700 }); mkdirSync(join(home, ".local/bin"), { recursive: true }); mkdirSync(baseDir, { recursive: true });
+  mkdirSync(directory, { recursive: true, mode: 0o700 }); mkdirSync(join(home, ".local/bin"), { recursive: true }); mkdirSync(join(baseDir, "userdata"), { recursive: true });
   chmodSync(directory, 0o700);
   writeFileSync(join(home, ".local/bin/t3"), "#!/bin/sh\n", { mode: 0o755 });
   const workspace = (name: string) => { const dir = join(root, "workspaces", name); mkdirSync(dir, { recursive: true }); return realpathSync(dir); };
   const fake = await startFakeT3({ projects: [
     { id: "proj-1", title: "Project One", workspaceRoot: workspace("one") }, { id: "proj-2", title: "Project Two", workspaceRoot: workspace("two") }], ...options.fake });
+  const writeEnvironmentId = () => writeFileSync(join(baseDir, "userdata", "environment-id"), `${fake.environmentId}\n`);
+  writeEnvironmentId();
   const omb = new FakeOmbStore();
   for (const bot of options.bots ?? ["bot-a", "bot-b"]) omb.addBot(bot);
   const clock = { now: Date.now() };
@@ -52,11 +54,17 @@ export async function researchFixture(options: { fake?: FakeT3Options; host?: Pa
   const fixture: ResearchFixture = {
     root, home, data, directory, baseDir, fake, omb, cli, clock, host: make(), workspace,
     async connect(access = "approval-required") {
+      writeEnvironmentId();
       fixture.host.service.configure({ baseUrl: fake.url, baseDir, access });
       await fixture.host.service.connect();
     },
     reopen: (overrides) => make(overrides),
-    async close() { await fake.close(); await removeTempDir(root); },
+    async close() {
+      const rejected = fake.rejected.splice(0);
+      await fake.close(); await removeTempDir(root);
+      // Every call the integration made must satisfy T3's real input schemas, unless the test sent a bad one on purpose and cleared the list.
+      if (rejected.length) throw new Error(`the fake T3 rejected arguments: ${rejected.map((call) => `${call.tool}: ${call.message}`).join("; ")}`);
+    },
   };
   return fixture;
 }

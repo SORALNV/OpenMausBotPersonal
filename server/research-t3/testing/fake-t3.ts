@@ -3,13 +3,56 @@
 // probe of T3 Code 0.1.16 returned (structuredContent plus a JSON text part; OrchestratorMcpFailure on isError).
 // It is a fixture: nothing here proves behaviour of a real T3.
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { RunCli } from "../oauth-setup.ts";
 
+type JsonSchema = { type?: string; properties?: Record<string, JsonSchema>; required?: string[]; enum?: unknown[]; minimum?: number; maximum?: number; maxLength?: number; maxItems?: number; items?: JsonSchema; anyOf?: JsonSchema[] };
+/** The input schemas of the seven tools, as `tools/list` of a real T3 Code 0.1.16 returned them. */
+export const T3_TOOL_SCHEMAS = (JSON.parse(readFileSync(new URL("./t3-0.1.16-tool-schemas.json", import.meta.url), "utf8")) as { tools: Record<string, JsonSchema> }).tools;
+
+/** A small JSON-schema check (the keywords the real schemas use). Returns the first problem, or null. Unknown keys are refused at the top level only, as the real T3 does. */
+export function schemaProblem(schema: JsonSchema, value: unknown, path = "", top = true): string | null {
+  const here = path || "arguments";
+  if (schema.anyOf) return schema.anyOf.some((option) => schemaProblem(option, value, path, false) === null) ? null : `${here} matches none of the allowed shapes`;
+  if (schema.enum && !schema.enum.includes(value)) return `${here} must be one of ${schema.enum.map(String).join(", ")}`;
+  switch (schema.type) {
+    case "object": {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) return `${here} must be an object`;
+      const record = value as Record<string, unknown>;
+      for (const key of schema.required ?? []) if (record[key] === undefined) return `Missing key at ["${key}"]`;
+      for (const [key, inner] of Object.entries(record)) {
+        const known = schema.properties?.[key];
+        if (!known) { if (top) return `Unknown argument "${key}". Accepted arguments: ${Object.keys(schema.properties ?? {}).join(", ")}.`; continue; }
+        const problem = schemaProblem(known, inner, `${path}.${key}`.replace(/^\./u, ""), false);
+        if (problem) return problem;
+      }
+      return null;
+    }
+    case "string":
+      if (typeof value !== "string") return `${here} must be a string`;
+      return schema.maxLength !== undefined && value.length > schema.maxLength ? `${here} is longer than ${schema.maxLength}` : null;
+    case "integer":
+      if (typeof value !== "number" || !Number.isInteger(value)) return `${here} must be an integer`;
+      if (schema.minimum !== undefined && value < schema.minimum) return `${here}: Expected a value greater than or equal to ${schema.minimum}`;
+      return schema.maximum !== undefined && value > schema.maximum ? `${here}: Expected a value less than or equal to ${schema.maximum}` : null;
+    case "boolean": return typeof value === "boolean" ? null : `${here} must be a boolean`;
+    case "array": {
+      if (!Array.isArray(value)) return `${here} must be an array`;
+      if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${here} has too many items`;
+      for (const [index, item] of value.entries()) { const problem = schema.items ? schemaProblem(schema.items, item, `${path}[${index}]`, false) : null; if (problem) return problem; }
+      return null;
+    }
+    default: return null;
+  }
+}
+
 export interface FakeProject { id: string; title: string; workspaceRoot: string; deletedAt?: string | null }
 export interface FakeThread {
   threadId: string; projectId: string; title: string; status: string; waitingForInput: boolean; pendingRequestCount: number;
+  /** Status of the thread's newest run; null when it has none. Follows `status` unless the thread is idle. */
+  runStatus: string | null;
   clientKey: string; items: Array<{ position: number; type: string; createdBy: string; text: string }>; createdAt: string;
 }
 export interface FakeCall { tool: string; args: Record<string, unknown>; tokenId: string; sessionId: string }
@@ -20,7 +63,15 @@ export interface FakeT3Options {
   launchStatus?: string; serverVersion?: string;
 }
 
-type Hook = { delayMs?: number; dropResponse?: boolean; dropBefore?: boolean; httpStatus?: number; remaining: number };
+type Hook = {
+  delayMs?: number; dropResponse?: boolean; dropBefore?: boolean; httpStatus?: number; remaining: number;
+  /** Acts, then answers with a tool result whose text is not JSON. */
+  malformedReply?: boolean;
+  /** Acts, then answers with this instead of the real result data. */
+  replyData?: unknown;
+  /** Answers with a tool error carrying this code (the request is NOT acted on). */
+  failWith?: { code: string; message: string };
+};
 const text = (value: unknown) => JSON.stringify(value);
 
 export class FakeT3 {
@@ -29,6 +80,8 @@ export class FakeT3 {
   readonly projects = new Map<string, FakeProject>();
   readonly threads = new Map<string, FakeThread>();
   readonly calls: FakeCall[] = [];
+  /** Calls T3 refused for their arguments, before running anything. A test that expects none asserts this is empty. */
+  readonly rejected: Array<{ tool: string; message: string }> = [];
   /** Every HTTP request line (method path), including OAuth and identity. */
   readonly requests: string[] = [];
   launchStatus: string;
@@ -64,9 +117,10 @@ export class FakeT3 {
   addProject(project: FakeProject): void { this.projects.set(project.id, { ...project }); }
   removeProject(id: string): void { const project = this.projects.get(id); if (project) project.deletedAt = new Date().toISOString(); }
   threadsIn(projectId: string): FakeThread[] { return [...this.threads.values()].filter((thread) => thread.projectId === projectId); }
-  setStatus(threadId: string, status: string, extra: { waitingForInput?: boolean; pendingRequestCount?: number } = {}): void {
+  setStatus(threadId: string, status: string, extra: { waitingForInput?: boolean; pendingRequestCount?: number; runStatus?: string | null } = {}): void {
     const thread = this.threads.get(threadId)!;
     thread.status = status; thread.waitingForInput = extra.waitingForInput ?? false; thread.pendingRequestCount = extra.pendingRequestCount ?? 0;
+    thread.runStatus = extra.runStatus !== undefined ? extra.runStatus : status === "idle" ? thread.runStatus : status;
   }
   addMessage(threadId: string, createdBy: string, body: string): void {
     const thread = this.threads.get(threadId)!;
@@ -155,11 +209,18 @@ export class FakeT3 {
       return reply({ protocolVersion: "2025-06-18", capabilities: { tools: { listChanged: true } }, serverInfo: { name: "T3 Code", version: this.serverVersion } }, { "mcp-session-id": sessionId });
     }
     const sessionId = String(req.headers["mcp-session-id"] ?? "");
-    if (!this.sessions.has(sessionId)) return this.respond(res, 404, { jsonrpc: "2.0", id: message.id ?? null, error: { code: -32001, message: "Session not found" } });
+    if (!this.sessions.has(sessionId)) return this.respond(res, 404, { jsonrpc: "2.0", id: message.id ?? null, error: { code: -32600, message: "Unknown or expired MCP-Session-Id; send initialize without an MCP-Session-Id header to start a new session" } });
     if (message.method === "notifications/initialized") { res.writeHead(202); res.end(); return; }
     if (message.method !== "tools/call") return this.respond(res, 200, { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `Method not found: ${String(message.method)}` } });
     const params = message.params as { name?: string; arguments?: Record<string, unknown> };
     const tool = String(params.name), args = params.arguments ?? {};
+    const schema = T3_TOOL_SCHEMAS[tool];
+    if (!schema) return this.respond(res, 200, { jsonrpc: "2.0", id: message.id, error: { code: -32602, message: `Tool '${tool}' not found` } });
+    const problem = schemaProblem(schema, args);
+    if (problem) {
+      this.rejected.push({ tool, message: problem });
+      return this.respond(res, 200, { jsonrpc: "2.0", id: message.id, error: { code: -32602, message: `Invalid parameters for tool '${tool}': ${problem}` } });
+    }
     this.calls.push({ tool, args, tokenId: token.id, sessionId });
     const found = this.hooks.get(tool), hook = found && found.remaining > 0 ? found : undefined;
     if (hook) {
@@ -168,20 +229,25 @@ export class FakeT3 {
       if (hook.dropBefore) { req.socket.destroy(); return; }
       if (hook.httpStatus) return this.respond(res, hook.httpStatus, { error: "injected" });
     }
+    if (hook?.failWith) return reply({ isError: true, content: [{ type: "text", text: text({ _tag: "OrchestratorMcpFailure", code: hook.failWith.code, message: hook.failWith.message }) }] });
     const outcome = this.runTool(tool, args, token);
-    if (hook?.dropResponse && !outcome.unknownTool) { req.socket.destroy(); return; }
-    if (outcome.unknownTool) return this.respond(res, 200, { jsonrpc: "2.0", id: message.id, error: { code: -32602, message: `Unknown tool: ${tool}` } });
+    if (hook?.dropResponse) { req.socket.destroy(); return; }
     if (outcome.failure) return reply({ isError: true, content: [{ type: "text", text: text({ _tag: "OrchestratorMcpFailure", code: outcome.failure.code, message: outcome.failure.message }) }] });
-    return reply({ content: [{ type: "text", text: text(outcome.data) }], structuredContent: outcome.data });
+    if (hook?.malformedReply) return reply({ content: [{ type: "text", text: "this is not json" }] });
+    const data = hook && "replyData" in hook ? hook.replyData : outcome.data;
+    return reply({ content: [{ type: "text", text: text(data) }], structuredContent: data });
   }
 
-  private runTool(tool: string, args: Record<string, unknown>, token: { id: string; access: string }): { data?: unknown; failure?: { code: string; message: string }; unknownTool?: boolean } {
+  private runTool(tool: string, args: Record<string, unknown>, token: { id: string; access: string }): { data?: unknown; failure?: { code: string; message: string } } {
     const fail = (code: string, message: string) => ({ failure: { code, message } });
     const project = (id: unknown) => { const found = this.projects.get(String(id)); return found && !found.deletedAt ? found : undefined; };
     const publicProject = (value: FakeProject) => ({ id: value.id, title: value.title, workspaceRoot: value.workspaceRoot, repositoryIdentity: null, archivedAt: null, deletedAt: null });
     switch (tool) {
       case "t3_environment_read": return { data: { environmentId: this.environmentId, label: "Fake T3", serverVersion: this.serverVersion, platform: { os: "darwin", arch: "arm64" } } };
-      case "t3_project_list": return { data: { projects: [...this.projects.values()].filter((value) => !value.deletedAt).map(publicProject), nextCursor: null } };
+      case "t3_project_list": {
+        const all = [...this.projects.values()].filter((value) => !value.deletedAt).map(publicProject), start = typeof args.cursor === "number" ? args.cursor : 0, limit = typeof args.limit === "number" ? args.limit : 50;
+        return { data: { projects: all.slice(start, start + limit), nextCursor: start + limit < all.length ? start + limit : null } };
+      }
       case "t3_project_read": {
         const found = project(args.projectId);
         return found ? { data: publicProject(found) } : fail("invalid_request", "The project was not found.");
@@ -189,8 +255,9 @@ export class FakeT3 {
       case "t3_thread_list": {
         if (!project(args.projectId)) return fail("invalid_request", `Project ${String(args.projectId)} was not found.`);
         const contains = typeof args.titleContains === "string" ? args.titleContains : "";
-        const threads = this.threadsIn(String(args.projectId)).filter((thread) => thread.title.includes(contains)).map((thread) => this.threadSummary(thread));
-        return { data: { projectId: args.projectId, currentThreadId: null, threads, nextCursor: null, total: threads.length } };
+        const all = this.threadsIn(String(args.projectId)).filter((thread) => thread.title.includes(contains)).map((thread) => this.threadSummary(thread));
+        const start = typeof args.cursor === "number" ? args.cursor : 0, limit = typeof args.limit === "number" ? args.limit : 50;
+        return { data: { projectId: args.projectId, currentThreadId: null, threads: all.slice(start, start + limit), nextCursor: start + limit < all.length ? start + limit : null, total: all.length } };
       }
       case "t3_thread_launch": {
         if (token.access === "read-only") return fail("capability_denied", "This credential is read-only.");
@@ -208,7 +275,8 @@ export class FakeT3 {
         const ordered = after === undefined ? [...thread.items].reverse() : thread.items.filter((item) => item.position > after);
         const page = ordered.slice(0, limit);
         const more = ordered.length > page.length;
-        return { data: { thread: { ...this.threadSummary(thread), activeRunId: null, runCount: 1, itemCount: thread.items.length }, recentRuns: [], items: page.map((item) => ({ ...item, visibility: "local", sourceThreadId: thread.threadId, itemId: `item-${item.position}`, runId: null, messageId: null, creationSource: "mcp", status: "completed", title: null, textTruncated: false, updatedAt: thread.createdAt })), nextPosition: more || after !== undefined ? (page.at(-1)?.position ?? null) : null, hasMore: more } };
+        const runs = thread.runStatus === null ? [] : [{ runId: "run-1", ordinal: 1, status: thread.runStatus, providerInstanceId: "fake", model: "fake-model", executedModel: null, requestedAt: thread.createdAt, startedAt: null, completedAt: null }];
+        return { data: { thread: { ...this.threadSummary(thread), activeRunId: null, runCount: runs.length, itemCount: thread.items.length }, recentRuns: runs, items: page.map((item) => ({ ...item, visibility: "local", sourceThreadId: thread.threadId, itemId: `item-${item.position}`, runId: null, messageId: null, creationSource: "mcp", status: "completed", title: null, textTruncated: false, updatedAt: thread.createdAt })), nextPosition: more || after !== undefined ? (page.at(-1)?.position ?? null) : null, hasMore: more } };
       }
       case "t3_thread_interrupt": {
         if (token.access === "read-only") return fail("capability_denied", "This credential is read-only.");
@@ -218,13 +286,13 @@ export class FakeT3 {
         if (active) thread.status = "interrupted";
         return { data: { threadId: thread.threadId, runId: active ? "run-1" : null, status: active ? "interrupt_requested" : "no_active_run" } };
       }
-      default: return { unknownTool: true };
+      default: return fail("invalid_request", `Tool ${tool} is not implemented by the fake.`);
     }
   }
 
   private createThread(args: Record<string, unknown>, key: string): FakeThread {
     const threadId = `mcp:launch:${createHash("sha256").update(`${key}:${this.threads.size}`).digest("hex").slice(0, 32)}`;
-    const thread: FakeThread = { threadId, projectId: String(args.projectId), title: String(args.title), status: this.launchStatus, waitingForInput: false, pendingRequestCount: 0, clientKey: key,
+    const thread: FakeThread = { threadId, projectId: String(args.projectId), title: String(args.title), status: this.launchStatus, waitingForInput: false, pendingRequestCount: 0, runStatus: this.launchStatus === "idle" ? null : this.launchStatus, clientKey: key,
       items: typeof args.message === "string" ? [{ position: 0, type: "message", createdBy: "user", text: args.message }] : [], createdAt: new Date().toISOString() };
     this.threads.set(threadId, thread);
     return thread;
