@@ -26,7 +26,6 @@ existing behavior, and their handoff instruction follows the configured
 pnpm exec vitest run server/room-plan-store.test.ts server/routes/room-plan.test.ts server/drivers/agents-room-plan-tool.test.ts
 pnpm exec vitest run server/room-plan.e2e.test.ts server/room-context.e2e.test.ts
 pnpm exec vitest run server/drivers/agents-catalog-wire.test.ts server/drivers/agents-bridge-wire.test.ts
-pnpm exec vitest run server/index-webhook-port.e2e.test.ts server/index-14.test.ts
 ```
 
 The room-plan fixture uses `launchVerificationServer` and the mapped
