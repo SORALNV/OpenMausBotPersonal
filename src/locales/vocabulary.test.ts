@@ -74,6 +74,7 @@ const ALLOWED: ReadonlyArray<{ file: string; snippet?: string; why: string }> = 
   { file: "server/native-omp-service.ts", why: "the Personal fork's OhMyPi service copy" },
   { file: "server/native-omp-sessions.ts", why: "the Personal fork's OhMyPi session router copy" },
   { file: "server/drivers/agents-research-t3-tool.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/base-dir.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
   { file: "server/research-t3/connector.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
   { file: "server/research-t3/host.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
   { file: "server/research-t3/mcp-client.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
