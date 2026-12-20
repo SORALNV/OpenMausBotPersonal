@@ -33,7 +33,7 @@ import { noStartAlert, turnBackOn } from "./routine-no-start.ts"; import { after
 import { restartRetryAt, startupDecision } from "./routine-restarts.ts"; import { routineHealthOf, type RoutineHealth } from "./routine-health.ts"; import { Occurrences, ROUTINE_TURN_GONE } from "./routine-occurrences.ts"; import type { Occurrence } from "./routine-ledger.ts";
 import { CATCH_UP_MS, planOccurrence, settleRestored, staggered } from "./routine-catch-up.ts"; import { evictRuns } from "./routine-run-history.ts"; import { RunWatch } from "./routine-run-watch.ts"; import { scheduleSection, type ScheduleSection } from "./routine-schedule-report.ts";
 import { EVENT_RETRY_WINDOW_MS, MAX_EVENT_RECEIPTS, type EventRunReceipt } from "./routine-event-receipts.ts"; import { waitsToWakeAgain, wakeGiveUp, wakeRetry, wakeRetryEnded, type WakeRetryMark } from "./routine-wake-retry.ts";
-import { attachmentPathsOf, cloneAttachments } from "./routine-attachments.ts"; import { cloneRoutine, routinesWithHealth, routineWithHealth, runHeldById } from "./routine-list.ts";
+import { attachmentPathsOf } from "./routine-attachments.ts"; import { cloneRun, routineRequestOwnerKey, type RoutineRequestOwner } from "./routine-rows.ts"; import { cloneRoutine, routinesWithHealth, routineWithHealth, runHeldById } from "./routine-list.ts";
 import { APP_EVENT_JOIN_WINDOW_MS, runThreadDecision } from "./routine-same-conversation.ts";
 import { loadInstalledPackage, matchingRequestReceipt, rememberRequest } from "./routine-load.ts";
 import { applyHolds, holdCauses, type AppliedHolds } from "./routine-holds.ts";
@@ -213,11 +213,7 @@ interface RoutineFile {
   holds?: RoutineHoldCause[];
 }
 
-export type RoutineRequestOwner = Pick<RoutineRequestReceipt, "requestId" | "messageId" | "botId" | "threadId">;
-
-function routineRequestOwnerKey(owner: RoutineRequestOwner): string {
-  return JSON.stringify([owner.requestId, owner.messageId, owner.botId, owner.threadId]);
-}
+export type { RoutineRequestOwner };
 
 /** What a routine's checks found: items for one AI run, a sentence while an app cannot be read, the next time they
  * have something to do on time, and the sources they read this time. */
@@ -314,13 +310,6 @@ const WAKE_HORIZON_MS = 60 * 60_000;
 export const ROUTINE_RESTARTED = "OpenMausBot restarted while this routine was running";
 const MAX_RUNS = 2_000;
 const earliest = (...times: Array<number | null>): number | null => times.reduce<number | null>((first, at) => at === null ? first : first === null ? at : Math.min(first, at), null);
-function cloneRun(run: RoutineRun): RoutineRun {
-  return {
-    ...run,
-    attachments: cloneAttachments(run.attachments),
-    denials: run.denials ? [...run.denials] : undefined,
-  };
-}
 export class RoutineManager {
   private readonly file: string; private readonly disk: OwnedFile;
   private readonly now: () => number;
