@@ -155,6 +155,7 @@ import { isEffortLevel, type AuthPairResponse, type CardAnswerer, type LoopbackS
 import { isPersistentQuestionCard } from "../shared/ask-question.ts";
 import { parseToolScope, allowsTool, narrowsNativeTools } from "../shared/tool-scope.ts";
 import { NativeConnect, NATIVE_CONNECT_PROMPT } from "./native-connect.ts";
+import { createResearchT3Host, RESEARCH_T3_PROMPT, type ResearchT3Host } from "./research-t3/host.ts";
 import { YourComputerSettings, yourComputerSettingsRoute } from "./your-computer-settings.ts";
 import { type TeamComputersPayload } from "../shared/team-computer.ts";
 import { boatCreateRecoverySnapshot } from "./boat-create-idempotency.ts";
@@ -722,6 +723,7 @@ let googleChat: GoogleChatLink | undefined;
 let directCodex: DirectCodexService | undefined;
 let nativeOmp: NativeOmpService | undefined;
 let nativeConnect: NativeConnect | undefined;
+let researchT3: ResearchT3Host | undefined;
 import { createTodayRoutes } from "./routes/today.ts"; import { createInboxRoutes } from "./routes/inbox.ts"; import { createSidebarSectionRoutes } from "./routes/sidebar-sections.ts";
 import { createToolTimingRoute, createUsageRoutes } from "./routes/usage.ts"; import { createPrivateRecords } from "./host/private-records.ts"; import { createPublishedApps } from "./host/published-apps.ts"; import { savedNetlifyToken } from "./host/netlify-sites.ts"; import { createIncludedHosting } from "./host/included-hosting.ts"; import { createAppPublisher } from "./host/app-publisher.ts"; import { createPublishedAppsRoutes } from "./routes/published-apps.ts";
 import { createBotMessageRoutes } from "./routes/bot-messages.ts";
@@ -1896,7 +1898,8 @@ function agentsIntegration(
     ...agentsServerEnv({ threadId, bot: bot ?? { id: botId }, room: Boolean(store.groupByThread(threadId)), teamComputer: Boolean(bot && inheritedTeamComputer(bot)), botDriven: automated || botDrivenConversation(store.taskByThread(botId, threadId)), mainThread, host },
       { generation, depth, skillAuthoring, roomHandoffId, ...(hostFiles && !CLOUD_HOME && !HOSTED_WORKSPACE ? { deliversSavedFiles: true } : {}) },
       (turn) => mintInternalCapability({ botId, threadId, kind: "agents", createdBots: 0, openedThreads: 0, ...turn }), `http://127.0.0.1:${PORT}`),
-    ...(nativeConnect?.enabled() && !store.groupByThread(threadId) && bot?.computer !== "off" ? { OMB_NATIVE_CONNECT: "1" } : {}) } };
+    ...(nativeConnect?.enabled() && !store.groupByThread(threadId) && bot?.computer !== "off" ? { OMB_NATIVE_CONNECT: "1" } : {}),
+    ...(researchT3?.listed(botId, threadId, automated) ? { OMB_RESEARCH_T3: "1" } : {}) } };
 }
 
 
@@ -8396,6 +8399,7 @@ async function beginTurn(
         { id: "skills", label: "Skills index", text: privateWorkspace ? skillsHost.skillsIndex(store.bot(bot.id) ?? bot, threadId, instance, cwd ?? null)
           : skillsHost.vmProjectIndex(store.bot(bot.id) ?? bot, threadId, instance, !CLOUD_HOME && !guestConfined && !linkLimited && !confined && computerKind === "vm" && integrations.agents?.env?.OMB_LOCAL_VM === "1" ? localVmTargetForStatus(bot.id, threadId).workspaceDir : undefined) },
         { id: "native-connect", label: "NativeConnect delegation", text: integrations.agents?.env.OMB_NATIVE_CONNECT === "1" ? NATIVE_CONNECT_PROMPT : "" },
+        { id: "research-t3", label: "Research T3", text: integrations.agents?.env.OMB_RESEARCH_T3 === "1" ? RESEARCH_T3_PROMPT : "" },
         { id: "skill-instructions", label: "Skill instructions", text: skillInstructions },
         { id: "playbooks", label: "Playbooks", text: packagePlaybooks },
         { id: "webhook", label: "Webhook provenance", text: opts?.automationSource === "webhook" ? WEBHOOK_PROMPT : opts?.automationSource === "api" ? (botApiThread(threadId) ? BOT_API_PROMPT : BOT_API_OWNER_PROMPT) : "" },
@@ -12541,6 +12545,7 @@ if (process.platform !== "win32") { nativeConnect = new NativeConnect(join(DATA_
 if (process.platform !== "win32") yourComputerSettings = new YourComputerSettings(join(DATA_DIR, "private"));
 ROUTES.push(yourComputerSettingsRoute(yourComputerSettings));
 const { personalPrivacy, personalPrivacyRoute } = createPersonalPrivacyRoutes(DATA_DIR, id => Boolean(store.botByThread(id) || store.groupByThread(id)), id => routines?.runForThread(id) ?? null);
+if (process.env.OMB_PERSONAL_BUILD === "1" && process.platform !== "win32") { researchT3 = createResearchT3Host({ directory: join(DATA_DIR, "private"), dataDir: DATA_DIR, store }); ROUTES.push(researchT3.route); }
 if (process.env.OMB_PERSONAL_BUILD === "1") { archiveExtraVisibleThreads(store, botMainThread); markSubThreadTitles(store); normalizeMainThreadFallbacks(store); nativeOmp = new NativeOmpService({ dir: join(DATA_DIR, "private"), store,
     generate: (...args) => generateIndependentCodexText(registry, ...args), formatter: directReplyFormatter(registry), settled: drainQueuedSends });
   ROUTES.push(nativeOmp.route);
@@ -13000,6 +13005,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (answer === undefined) { res.writeHead(202); res.end(); return; }
             return json(res, 200, answer);
           } finally { res.off("close", disconnect); }
+        },
+        researchT3: async () => {
+          const turn = internalCapability, body = await readInternalBody();
+          const result = await researchT3?.internal({ botId: internalSender.id, threadId: turn.threadId, body, stillActive: requireActiveInternalCapability,
+            scopeAllows: () => allowsTool(toolScopeForTurn(internalSender.id), { kind: "mcp", server: "agents", name: "research_t3" }), personTurn: turnOrigin(turn).kind === "user" });
+          return result ? json(res, result.status, result.body) : json(res, 409, { error: "research_t3 is not available in this build.", code: "not_available" });
         },
         nativeConnect: async () => {
           const body = await readInternalBody();

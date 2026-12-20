@@ -1,0 +1,52 @@
+import { z } from "zod";
+import { isResearchError, ResearchError } from "../research-t3/errors.ts";
+import type { ResearchT3Service } from "../research-t3/service.ts";
+import { PASS, type RouteHandler } from "./table.ts";
+
+const connectBody = z.strictObject({ confirmEnvironmentChange: z.boolean().optional(), acknowledgeUnknownLaunches: z.boolean().optional() });
+const disconnectBody = z.strictObject({ acknowledgeUnknownLaunches: z.boolean().optional() });
+const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expectedRevision: z.number().int().min(0).optional() });
+
+const binding = (value: ReturnType<ResearchT3Service["bindingFor"]>) => value && ({ botId: value.botId, projectId: value.projectId, workspacePath: value.workspacePath, enabled: value.enabled,
+  ...(value.disabledReason ? { disabledReason: value.disabledReason } : {}), revision: value.revision, createdAt: value.createdAt, updatedAt: value.updatedAt });
+
+/** Owner-only settings for the research T3 integration. Nothing here returns the credential; a Bot has no way to reach it. */
+export function createResearchT3Routes(deps: { service: ResearchT3Service }): RouteHandler {
+  const { service } = deps;
+  return async ({ req, res, path, method, auth, json, readBody }) => {
+    const bound = path.match(/^\/api\/bots\/([\w-]+)\/research-binding$/u);
+    if (path !== "/api/research-t3" && !path.startsWith("/api/research-t3/") && !bound) return PASS;
+    if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Owner scope required", code: "owner_required" });
+    res.setHeader("Cache-Control", "no-store");
+    const body = async <S extends z.ZodType>(schema: S): Promise<z.infer<S>> => {
+      const parsed = schema.safeParse(method === "GET" || method === "DELETE" ? {} : (await readBody(req, 20_000)) ?? {});
+      if (!parsed.success) throw new ResearchError("invalid_request", "The request body is not valid.");
+      return parsed.data;
+    };
+    try {
+      if (bound) {
+        const botId = bound[1]!;
+        if (method === "GET") return json(res, 200, { binding: binding(service.bindingFor(botId)) });
+        if (method === "PUT") return json(res, 200, { binding: binding(await service.bind(botId, await body(bindBody))) });
+        if (method === "DELETE") return json(res, 200, { binding: binding(service.unbind(botId)) });
+        return json(res, 405, { error: "method not allowed" });
+      }
+      if (path === "/api/research-t3") {
+        if (method === "GET") return json(res, 200, service.snapshot());
+        if (method === "PUT") { service.configure(await readBody(req, 20_000)); return json(res, 200, service.snapshot()); }
+        return json(res, 405, { error: "method not allowed" });
+      }
+      if (method === "POST" && path === "/api/research-t3/connect") { await service.connect(await body(connectBody)); return json(res, 200, service.snapshot()); }
+      if (method === "POST" && path === "/api/research-t3/disconnect") { service.disconnect(await body(disconnectBody)); return json(res, 200, service.snapshot()); }
+      if (method === "GET" && path === "/api/research-t3/projects") return json(res, 200, { projects: await service.projects() });
+      if (method === "POST" && path === "/api/research-t3/check") return json(res, 200, { ...(await service.check()), ok: true });
+      return json(res, path.startsWith("/api/research-t3/") ? 404 : 405, { error: "not found" });
+    } catch (error) {
+      if (isResearchError(error)) return json(res, error.status, { error: error.message, code: error.code });
+      const status = (error as { status?: number } | null)?.status;
+      if (status === 413 || status === 400) return json(res, status, { error: "The request body is not valid.", code: "invalid_request" });
+      console.warn("research-t3: route failed", error instanceof Error ? error.name : "error");
+      return json(res, 500, { error: "The research T3 request failed.", code: "t3_error" });
+    }
+  };
+}
