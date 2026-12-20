@@ -1,0 +1,201 @@
+# Research T3 server: operator runbook
+
+The Phase 1 research integration ([spec](phase1-spec.md)) delegates real work to a **dedicated T3 Code server**, separate
+from the development T3 you use every day. This runbook covers running that server under launchd with
+`scripts/research-t3/cli.mjs`. It covers the server only; connecting OpenMausBot to it and binding a Bot to a Project
+is done in Bot settings.
+
+The CLI never runs `t3` itself. launchd does, from a plist the CLI writes. The CLI talks to `launchctl` (research label
+only) and to the research server's loopback port, and nothing else. It never calls `t3 service install`, `t3 up` or
+`t3 connect`, and it never falls back to the development server.
+
+| | Development T3 | Research T3 |
+| --- | --- | --- |
+| launchd label | `com.t3tools.t3code.service` | `com.sora.t3code.research` |
+| Base dir | `~/.t3` | `~/.t3-research` |
+| Listens on | `*:3773` | `127.0.0.1:3774` |
+| Working dir | your projects | `~/research-t3-workspace` (dedicated) |
+| Environment id | its own | its own, generated on first start |
+
+Every default is a flag or `RESEARCH_T3_*` variable (below). The CLI refuses port 3773, the label
+`com.t3tools.*`, any base dir that equals, lies inside, or contains `~/.t3` (symlinks resolved, for both `$HOME` and the
+account's real home), and a workspace inside `~/.t3` or equal to a home directory.
+
+## Before you start
+
+- `t3` on `PATH` (the shim, `/Users/sora/.local/bin/t3` here) or `--t3-bin /absolute/path`.
+- `claude` and `codex` installed and signed in as this macOS user. Their directories are put on the service `PATH` when the
+  plist is generated; if one is missing the CLI warns and Threads for that harness will not start.
+- Node 24 or newer (the repository's engine) for the CLI itself.
+
+Run the CLI from the repository root: `node scripts/research-t3/cli.mjs <command>`. Shorthand below: `research-t3`.
+
+## Setup order
+
+1. **Create the directories** (private; `install --yes` also creates them, so this step is only to choose locations):
+
+   ```sh
+   mkdir -p -m 700 ~/.t3-research ~/research-t3-workspace
+   ```
+
+   Put anything the research Bot should work on inside the workspace. It is the server's working directory and the
+   place to create the T3 Project the Bot will be bound to.
+
+2. **Dry run.** `install` without `--yes` changes nothing and calls nothing:
+
+   ```sh
+   research-t3 install
+   research-t3 plist | plutil -lint -
+   ```
+
+   Read the plan and the plist. Check the `server command` line, the `scrubbed from the service environment` note, and
+   any `no claude found` / `no codex found` warning. The plan reports whether port 3774 is free now.
+
+3. **Install.**
+
+   ```sh
+   research-t3 install --yes
+   ```
+
+   This creates the directories (0700), creates both log files with mode 0600, writes
+   `~/Library/LaunchAgents/com.sora.t3code.research.plist`, and runs `launchctl bootstrap gui/<uid> <plist>`.
+   `RunAtLoad` starts the server immediately and again at every login. Installing over a loaded service boots it out
+   first. If the port is taken the CLI stops before writing anything and names the owner.
+
+4. **Verify.**
+
+   ```sh
+   research-t3 status
+   ```
+
+   Expect `research T3 is up`, an `environmentId`, a `serverVersion`, `base dir yes, port yes, label yes` under
+   "differs from the dev T3", and `the dev T3 was not contacted`. The exit status is 0 only when the research server
+   answers `GET /.well-known/t3/environment` with an environment id and `server-runtime.json` agrees with the
+   configured port. Use `--json` for scripts. Note the environment id: OpenMausBot pins it, so a wiped `~/.t3-research`
+   (new id) disables the binding on purpose.
+
+5. **Open the research T3 UI once** to create the Project the Bot will use. The server is started with `--no-browser`
+   and prints a one-time pairing URL, which lands in the service log:
+
+   ```sh
+   research-t3 logs --raw --stream out
+   ```
+
+   Run that in your own terminal, not in a chat or an agent transcript: `logs` masks pairing URLs unless `--raw`.
+   Open the URL in a browser. If the log has none, mint a pairing token for the research server with a scrubbed
+   environment (the thread/shell environment exports the dev T3's `T3CODE_HOME`, which must not reach `t3`):
+
+   ```sh
+   env -i HOME="$HOME" PATH="$PATH" T3CODE_HOME="$HOME/.t3-research" t3 pair --base-dir "$HOME/.t3-research"
+   ```
+
+   Create a Project whose root is `~/research-t3-workspace` (or a folder inside it).
+
+6. **Connect from OpenMausBot.** In Bot settings, Research T3: connection URL `http://127.0.0.1:3774`, choose the access
+   level, connect, pick the Project, and bind the Bot. OpenMausBot pins the environment id from step 4 and refuses
+   any other server, including the development T3 on 3773.
+
+## Day to day
+
+| Command | What it does |
+| --- | --- |
+| `status` | launchd state, `server-runtime.json` (allow-listed fields only), environment id and version, comparison with the dev T3. |
+| `logs` | Last `--lines` (default 50) of `--stream out\|err\|both`; pairing URLs and token-like values masked unless `--raw`. Repairs loose log permissions. |
+| `stop` | `launchctl bootout`. The plist stays, so the server comes back at next login. In-flight T3 sessions get `ExitTimeOut` (30 s) to end. |
+| `start` | If loaded, `kickstart` (a running server is untouched). Otherwise port check, then `bootstrap`. Exit 3 if the port is taken. |
+| `uninstall` | Dry run; with `--yes`, `bootout` and delete the plist. Data, workspace and logs stay: delete them yourself to remove research data. |
+
+Exit codes: 0 success, 1 failure or refusal, 2 usage error, 3 port conflict.
+
+`KeepAlive` is `SuccessfulExit=false` with `ThrottleInterval` 10 s: a crash restarts the server, a clean exit does not,
+and a port conflict does not spin forever.
+
+### Overrides
+
+Flags win over variables, variables over defaults: `--home`/`RESEARCH_T3_HOME`, `--base-dir`/`RESEARCH_T3_BASE_DIR`,
+`--port`/`RESEARCH_T3_PORT`, `--label`/`RESEARCH_T3_LABEL`, `--workspace`/`RESEARCH_T3_WORKSPACE`,
+`--t3-bin`/`RESEARCH_T3_BIN`, `--plist-dir`/`RESEARCH_T3_PLIST_DIR`, `--launchctl`/`RESEARCH_T3_LAUNCHCTL`, plus
+repeatable `--extra-path`. The CLI never reads `T3CODE_*` from its environment; it only reports which names it scrubbed.
+The service receives exactly `HOME`, `PATH` and `T3CODE_HOME=<research dir>`; `T3CODE_LAN` is not set, so the server
+binds only the loopback host given on its command line.
+
+### Logs
+
+`~/.t3-research/launchd-logs/stdout.log` and `stderr.log` are created 0600 before launchd opens them, and contain the
+one-time pairing URL. Treat them as secrets and do not paste them. There is no rotation: stop the service and truncate
+(`: > file`) when they grow. T3's own logs live under the base dir's `userdata`.
+
+## Approving threads that are waiting
+
+A research thread whose runtime mode needs approval shows as `waiting-input` in OpenMausBot (`get_task_status`). OpenMausBot
+and the Bot never approve it. The owner opens the research T3 UI (pairing URL from step 5, then
+`http://127.0.0.1:3774`), opens the thread inside the Project, and answers the pending approval or question there. The next
+`get_task_status` reflects the new state.
+
+The access level chosen at connect time caps what the Bot can launch: `read-only`, `approval-required`,
+`auto-accept-edits`, `auto`, `full-access`. A thread cannot be launched above that level. Choose the lowest level that
+fits; with `approval-required` most work will wait for you.
+
+## The 30-day token
+
+The MCP access token OpenMausBot obtains lasts 2,592,000 seconds (30 days) and cannot be refreshed. Reconnect from Bot
+settings before it expires (day 25 is a good habit). A reconnect starts a new OAuth session, which resets the
+`clientRequestId` namespace: do not reconnect while a task is `unknown` or a launch is in doubt, because a retry
+could then create a second thread. Stopping, restarting or reinstalling the server does not invalidate the token; wiping
+`~/.t3-research` does (new environment id).
+
+## Updating
+
+- The shim `~/.local/bin/t3` execs a versioned binary under the development T3's runtime directory
+  (`~/.t3/runtime/versions/<version>/t3`). Updating the development T3 therefore changes the research server's binary too,
+  at its next restart. The research data stays separate, but the binary is shared.
+- To update on purpose: `research-t3 stop`, update T3, `research-t3 start`, `research-t3 status` and compare
+  `serverVersion`. A newer server may migrate `~/.t3-research`; plan on no downgrade (keep a copy of the base dir
+  first if that matters).
+- T3's MCP sessions are in memory; after a restart OpenMausBot initializes again. A new version may change tool schemas
+  or the OAuth flow: the connector reports "unsupported by this T3 version" rather than guessing.
+- If the old versioned directory is deleted while the shim still points at it, the service fails to start (`logs --stream
+  err`); fix the shim, then `start`. To pin a version instead, pass `--t3-bin` with the versioned binary and
+  `install --yes`.
+- Moved `claude` or `codex`, or a new `PATH` layout: run `install --yes` again to regenerate the plist.
+
+## What this separates, and what it does not
+
+Separated: base dir, database, secrets, environment id, logs, port, launchd label, and the workspace the server runs in.
+The development T3 never sees research Projects or Threads, and the research server never sees yours.
+
+Not separated: this is not credential or OS separation. The research server, and the `claude` and `codex` processes it
+starts, run as your macOS user with `HOME` set to your real home, so they read the same provider sign-ins and config
+(`~/.claude`, `~/.codex`), and can read or write anything your user can, whatever the workspace is. The workspace is a
+working directory, not a sandbox. The runtime mode cap bounds what the Bot can ask for; it does not contain what an
+approved thread can do. The `t3` binary is shared with the development install, as above. If you need real isolation, run
+the server as a separate macOS user or in a VM; this runbook does not do that.
+
+## Not verified under real launchd
+
+Everything here was written and tested without ever loading the plist into launchd or touching the real
+`~/Library/LaunchAgents`, `~/.t3` or `~/.t3-research`. Tests use a temp `HOME`, a fake `t3` shim, an injected `launchctl`,
+and a fake HTTP server. Specifically unverified:
+
+- `launchctl bootstrap`, `bootout`, `kickstart` and `print` against the real research label, including the
+  `gui/<uid>` domain choice and how `print` output is parsed for `state` and `pid`.
+- That the plist loads (`plutil -lint` on the printed plist is the only check suggested above) and that `RunAtLoad`,
+  `KeepAlive`, `ThrottleInterval` and `ExitTimeOut` behave as intended for `t3 serve`, including the stop sequence.
+- That the launchd-started `t3 serve` prints its pairing URL into `stdout.log`. T3's help says only the background service
+  mode does not print it; `t3 pair --base-dir` is the fallback shown in step 5.
+- The real shapes of `server-runtime.json` and `/.well-known/t3/environment`: `status` reads the environment id
+  (`environmentId`, also nested under `environment`) and version (`serverVersion` or `version`) tolerantly, and prints only an
+  allow-list of `server-runtime.json` fields. Check the first real `status` output.
+- That the plist environment overrides everything launchd's user domain may hold: variables set with `launchctl setenv`
+  are inherited by jobs, and only `HOME`, `PATH` and `T3CODE_HOME` are overridden. Run `launchctl getenv T3CODE_LAN` before
+  the first install; it must print nothing.
+- Port conflict detection: it connects, then binds, on `127.0.0.1`. A listener bound to a specific other interface is not
+  detected.
+- Behavior across macOS sleep, logout/login and reboot.
+
+## Tests
+
+`pnpm exec vitest run scripts/research-t3` runs the CLI against a temp `HOME`, a fake `t3` shim that fails the test if it is
+ever executed, an injected launchctl whose calls are asserted, and a fake HTTP server. It covers plist content, the dry-run
+default, refusal of port 3773 and the development base dir and label, environment scrubbing, status output, and that the dev
+T3 (its directory, label and port) is never touched.
