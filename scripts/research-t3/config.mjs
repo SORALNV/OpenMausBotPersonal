@@ -28,7 +28,12 @@ function canonical(path) {
   return join(realpathSync(head), ...tail);
 }
 
-const within = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+// Whole path segments, compared without regard to case: the default macOS volume is case-insensitive, so ~/.T3 is ~/.t3.
+const within = (inner, outer) => {
+  const a = inner.toLowerCase();
+  const b = outer.toLowerCase();
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+};
 
 function absolutePath(name, value) {
   if (typeof value !== "string" || !isAbsolute(value)) throw new CliError(`${name} must be an absolute path (got ${JSON.stringify(value)})`);
@@ -64,11 +69,12 @@ export function resolveConfig({ values = {}, env = process.env, realHomes } = {}
   const homes = new Set([home, ...(realHomes ?? [homedir(), userInfo().homedir])].map(canonical));
   const devDirs = [...homes].map((h) => join(h, ".t3"));
   const base = canonical(baseDir);
-  for (const dev of devDirs) {
+  // The development folder itself may be a link: compare against where it really is as well as where it is named.
+  for (const dev of [...devDirs, ...devDirs.map(canonical)]) {
     if (within(base, dev) || within(dev, base)) throw new CliError(`refusing base dir ${baseDir}: it is, or overlaps, the development T3 data directory ${dev}`);
   }
   const space = canonical(workspace);
-  for (const dev of devDirs) {
+  for (const dev of [...devDirs, ...devDirs.map(canonical)]) {
     if (within(space, dev)) throw new CliError(`refusing workspace ${workspace}: it lies inside the development T3 data directory ${dev}`);
   }
   if (homes.has(space)) throw new CliError(`refusing workspace ${workspace}: use a dedicated directory, not a home directory`);

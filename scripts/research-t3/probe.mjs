@@ -78,5 +78,6 @@ export async function portIsFree({ host, port, timeoutMs = 1000 }) {
 export function redactLine(line) {
   return line
     .replace(/(https?:\/\/[^\s"'<>]*)/g, (url) => (/token|pair|secret|code|bootstrap|credential/i.test(url) ? url.replace(/[?#].*$/, "?<redacted>") : url))
-    .replace(/\b(token|secret|code|password|credential|bearer)(["']?\s*[=:]\s*["']?)[^\s"'&,}]+/gi, "$1$2<redacted>");
+    .replace(/\b(token|secret|code|password|credential|bearer)(["']?\s*[=:]\s*["']?)[^\s"'&,}]+/gi, "$1$2<redacted>")
+    .replace(/\bBearer\s+[^\s"'&,}]+/gi, "Bearer <redacted>");
 }

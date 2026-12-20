@@ -316,6 +316,13 @@ describe("refusals", () => {
     expect(await r.go(["plist", ...flags(), "--home", r.home, "--base-dir", join(r.home, ".t3-research")])).toBe(0);
   });
 
+  it("compares case-insensitively and by whole segments, and follows a linked ~/.t3", async () => {
+    for (const base of [join(r.home, ".T3"), join(r.home, ".T3", "research"), join(r.home, ".t3", "..x"), join(r.home, ".t3", "..x", "deeper")]) {
+      expect(await r.go(["plist", ...flags(), "--home", r.home, "--base-dir", base]), base).toBe(1);
+    }
+    expect(await r.go(["plist", ...flags(), "--home", r.home, "--base-dir", join(r.home, ".t3..x")])).toBe(0);
+  });
+
   it("refuses the dev service label, a workspace inside ~/.t3 or equal to a home, and relative paths", async () => {
     expect(await r.go(["plist", ...flags(), "--home", r.home, "--label", "com.t3tools.t3code.service"])).toBe(1);
     expect(await r.go(["plist", ...flags(), "--home", r.home, "--label", "com.t3tools.other"])).toBe(1);
@@ -485,6 +492,11 @@ describe("logs", () => {
     r.out.length = 0;
     expect(await r.go(["logs", "--raw", "--stream", "out", ...flags(), "--home", r.home])).toBe(0);
     expect(r.out.join("\n")).toContain("abc123SECRET");
+  });
+
+  it("redactLine masks a bare bearer token, of any length", () => {
+    expect(redactLine("sent Authorization: Bearer abc and Bearer abcdefghijkl.mnop")).not.toMatch(/abc\b|abcdefghijkl/);
+    expect(redactLine("Bearer xyz")).toBe("Bearer <redacted>");
   });
 
   it("redactLine leaves ordinary URLs alone", () => {
