@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { ResearchConnector, mapThreadStatus, type T3Item, type T3Thread } from "./connector.ts";
+import { environmentIdOnDisk, validResearchBaseDir } from "./base-dir.ts";
+import { ResearchConnector, interpretThread, type T3Item, type T3Thread } from "./connector.ts";
 import { isResearchError, ResearchError } from "./errors.ts";
 import { T3McpClient } from "./mcp-client.ts";
 import { defaultRunCli, issueApproverSession, runMcpOAuth, type RunCli } from "./oauth-setup.ts";
@@ -41,11 +42,15 @@ export interface ServiceDeps {
 
 const CONTROL = /\p{Cc}/gu;
 const OPEN_UNKNOWN = (task: ResearchTask) => !task.t3ThreadId && (task.status === "unknown" || task.status === "pending-launch");
+const TERMINAL = new Set<string>(["completed", "failed", "stopped"]);
+/** Names up to three open launches so an error can point at the exact tasks the owner has to settle. */
+const idsOf = (tasks: ResearchTask[]) => tasks.slice(0, 3).map((task) => task.id).join(", ") + (tasks.length > 3 ? `, and ${tasks.length - 3} more` : "");
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}…` : text;
 
 export class ResearchT3Service {
   private readonly now: () => number;
   private readonly launching = new Set<string>();
+  private connecting = false;
   private readonly chains = new Map<string, Promise<unknown>>();
   private readonly home: string;
   private readonly deps: ServiceDeps;
@@ -107,8 +112,9 @@ export class ResearchT3Service {
     if (!project) throw new ResearchError("project_gone", "That project no longer exists in the research T3.");
     const workspacePath = resolveWorkspacePath(project.workspaceRoot, this.deps.dataDir);
     const existing = this.store.binding(botId);
-    if (existing && existing.projectId !== input.projectId && this.store.tasksFor(botId, existing.environmentId, existing.projectId).some(OPEN_UNKNOWN)) {
-      throw new ResearchError("launch_outstanding", "A launch for the current project is of unknown outcome. Resolve it before binding another project.");
+    const open = existing && existing.projectId !== input.projectId ? this.store.tasksFor(botId, existing.environmentId, existing.projectId).filter(OPEN_UNKNOWN) : [];
+    if (open.length) {
+      throw new ResearchError("launch_outstanding", `A launch for the current project is of unknown outcome (${idsOf(open)}). The owner can mark it abandoned with POST /api/research-t3/tasks/${open[0]!.id}/abandon, then bind the other project.`);
     }
     return this.store.putBinding({ botId, environmentId: connection.environmentId, projectId: input.projectId, workspacePath }, input.expectedRevision);
   }
@@ -135,7 +141,7 @@ export class ResearchT3Service {
     if (!parsed.success) throw new ResearchError("invalid_request", "The research T3 settings are not valid.");
     const input: SettingsInput = parsed.data, existing = this.store.connection(), at = this.now();
     const baseUrl = validateBaseUrl(input.baseUrl ?? existing?.baseUrl ?? DEFAULT_RESEARCH_BASE_URL);
-    const baseDir = this.validBaseDir(input.baseDir ?? existing?.baseDir ?? join(this.home, ".t3-research"));
+    const baseDir = validResearchBaseDir(input.baseDir ?? existing?.baseDir ?? join(this.home, ".t3-research"), this.home);
     const modelSelection = input.modelSelection === null ? undefined : input.modelSelection ?? existing?.modelSelection;
     const next: Connection = { baseUrl, baseDir, access: input.access ?? existing?.access ?? "approval-required",
       ...(existing?.environmentId ? { environmentId: existing.environmentId } : {}), ...(existing?.serverVersion ? { serverVersion: existing.serverVersion } : {}),
@@ -145,24 +151,23 @@ export class ResearchT3Service {
     return next;
   }
 
-  private validBaseDir(raw: string): string {
-    if (!isAbsolute(raw)) throw new ResearchError("invalid_request", "The research T3 base folder must be an absolute path.");
-    const dir = resolve(raw), dev = join(this.home, ".t3"), inside = relative(dev, dir);
-    if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) throw new ResearchError("invalid_request", "That folder is the development T3 Code's. The research T3 needs its own base folder.");
-    return dir;
-  }
-
   private openLaunches(epoch?: string): ResearchTask[] {
     return this.store.allTasks().filter((task) => OPEN_UNKNOWN(task) && (epoch === undefined || task.sessionEpoch === epoch));
   }
 
   async connect(opts: { confirmEnvironmentChange?: boolean; acknowledgeUnknownLaunches?: boolean } = {}): Promise<Connection> {
     this.available();
+    if (this.connecting) throw new ResearchError("conflict", "A connect is already running.");
+    this.connecting = true;
+    try { return await this.connectOnce(opts); } finally { this.connecting = false; }
+  }
+
+  private async connectOnce(opts: { confirmEnvironmentChange?: boolean; acknowledgeUnknownLaunches?: boolean }): Promise<Connection> {
     const connection = this.store.connection();
     if (!connection) throw new ResearchError("invalid_request", "Save the research T3 settings first.");
-    const current = this.store.currentCredentials();
-    if (!opts.acknowledgeUnknownLaunches && current && this.openLaunches(current.epoch).length) {
-      throw new ResearchError("launch_outstanding", "A launch is of unknown outcome. Authorizing again would reset T3's request namespace and could duplicate it. Resolve it first.");
+    const current = this.store.currentCredentials(), open = current ? this.openLaunches(current.epoch) : [];
+    if (!opts.acknowledgeUnknownLaunches && open.length) {
+      throw new ResearchError("launch_outstanding", `A launch is of unknown outcome (${idsOf(open)}). Authorizing again would reset T3's request namespace and could duplicate it. Resolve it first: the owner can mark it abandoned with POST /api/research-t3/tasks/${open[0]!.id}/abandon.`);
     }
     const baseUrl = validateBaseUrl(connection.baseUrl);
     const identity = await this.deps.connector.probeEnvironment(baseUrl);
@@ -171,6 +176,10 @@ export class ResearchT3Service {
     }
     const binary = this.t3Binary(connection);
     if (!existsSync(connection.baseDir) || !statSync(connection.baseDir).isDirectory()) throw new ResearchError("setup_failed", "The research T3 base folder does not exist. Start the research T3 once first.");
+    // The approver session comes from the base folder's own database, so the server answering at the address must be the one that folder belongs to.
+    const onDisk = environmentIdOnDisk(connection.baseDir);
+    if (onDisk === null) throw new ResearchError("setup_failed", "The research T3 base folder has no environment id (userdata/environment-id). Start the research T3 on this folder first. Nothing was issued.");
+    if (onDisk !== identity.environmentId) throw new ResearchError("environment_mismatch", "The server at this address is not the one that owns the research base folder (their environment ids differ). Nothing was issued.");
     const approver = await issueApproverSession({ binary, baseDir: connection.baseDir, home: this.home, path: this.deps.path ?? process.env.PATH ?? "/usr/bin:/bin", run: this.deps.runCli ?? defaultRunCli });
     const oauth = await runMcpOAuth({ baseUrl, approverToken: approver, access: connection.access, ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}) });
     const confirm = new T3McpClient({ baseUrl, token: oauth.accessToken, ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}) });
@@ -181,10 +190,16 @@ export class ResearchT3Service {
       if (isResearchError(error)) throw error;
       throw new ResearchError("setup_failed", "The new credential could not open the research T3.");
     }
+    // The settings may have been edited while the setup ran: build on what is saved now, and refuse to save a credential for a different server or level.
+    const latest = this.store.connection();
+    if (!latest || latest.baseUrl !== connection.baseUrl || latest.baseDir !== connection.baseDir || latest.access !== connection.access) {
+      throw new ResearchError("conflict", "The research T3 settings changed while connecting. Nothing was saved; connect again.");
+    }
     const at = this.now();
     this.store.setCredentials({ accessToken: oauth.accessToken, issuedAt: at, expiresAt: at + oauth.expiresInSeconds * 1000, access: connection.access,
       environmentId: identity.environmentId, baseUrl, epoch: randomBytes(8).toString("hex") });
-    const next: Connection = { ...connection, baseUrl, environmentId: identity.environmentId, ...(identity.serverVersion ? { serverVersion: identity.serverVersion } : {}), updatedAt: at };
+    const { serverVersion: previousVersion, ...rest } = latest;
+    const next: Connection = { ...rest, baseUrl, environmentId: identity.environmentId, ...((identity.serverVersion ?? previousVersion) ? { serverVersion: identity.serverVersion ?? previousVersion! } : {}), updatedAt: at };
     this.store.setConnection(next);
     return next;
   }
@@ -199,8 +214,9 @@ export class ResearchT3Service {
   /** Forgets the token. The pinned server and the bindings stay, so a later connect resumes them. */
   disconnect(opts: { acknowledgeUnknownLaunches?: boolean } = {}): void {
     this.available();
-    if (!opts.acknowledgeUnknownLaunches && this.openLaunches().length) {
-      throw new ResearchError("launch_outstanding", "A launch is of unknown outcome. Disconnecting would end the credential it was sent under. Resolve it first.");
+    const open = this.openLaunches();
+    if (!opts.acknowledgeUnknownLaunches && open.length) {
+      throw new ResearchError("launch_outstanding", `A launch is of unknown outcome (${idsOf(open)}). Disconnecting would end the credential it was sent under. Resolve it first: the owner can mark it abandoned with POST /api/research-t3/tasks/${open[0]!.id}/abandon.`);
     }
     this.store.setCredentials(null);
   }
@@ -226,31 +242,82 @@ export class ResearchT3Service {
     };
   }
 
-  /** Projects T3 offers, with who holds them. Also where a vanished project disables the binding that pointed at it. */
+  /**
+   * Projects T3 offers, with who holds them. It only reads: a project missing from the list never disables a binding here
+   * (the list may be cut at its page limit, `truncated`); a binding is disabled only once `t3_project_read` confirms the project is gone.
+   */
   async projects() {
     this.available();
-    const connection = this.store.connection();
-    const projects = await this.deps.connector.listProjects();
-    const ids = new Set(projects.map((project) => project.id));
-    for (const binding of this.store.bindings()) {
-      if (binding.enabled && binding.environmentId === connection?.environmentId && !ids.has(binding.projectId)) this.store.disableBinding(binding.botId, "project-gone");
-    }
+    const { projects, truncated } = await this.deps.connector.listProjects();
     const holders = new Map(this.store.bindings().filter((binding) => binding.enabled).map((binding) => [binding.projectId, binding.botId]));
-    return projects.map((project) => ({ id: project.id, title: project.title, archived: project.archived, boundBotId: holders.get(project.id) ?? null }));
+    return { projects: projects.map((project) => ({ id: project.id, title: project.title, archived: project.archived, boundBotId: holders.get(project.id) ?? null })), truncated };
   }
 
-  async check() { return this.deps.connector.checkConnection(); }
+  /** Confirms the credential and pinned identity, then disables the bindings whose project T3 confirms is gone. Unreachable is never "gone". */
+  async check() {
+    const identity = await this.deps.connector.checkConnection(), disabledBindings: string[] = [];
+    for (const binding of this.store.bindings()) {
+      if (!binding.enabled || binding.environmentId !== this.store.connection()?.environmentId) continue;
+      try { if (!(await this.deps.connector.readProject(binding.projectId)) && this.disableIfUnchanged(binding, "project-gone")) disabledBindings.push(binding.botId); } catch { /* not confirmed gone */ }
+    }
+    return { ...identity, ...(disabledBindings.length ? { disabledBindings } : {}) };
+  }
+
+  /** Disables the binding only if it is still the one that was checked: a project read takes time, and the binding may have moved on. */
+  private disableIfUnchanged(expected: Binding, reason: "project-gone"): boolean {
+    const now = this.store.binding(expected.botId);
+    return Boolean(now?.enabled && now.projectId === expected.projectId && now.revision === expected.revision && this.store.disableBinding(expected.botId, reason));
+  }
+
+  // ---- owner: ledger -----------------------------------------------------------------------------------------------
+
+  /** Every task, newest first, for the owner. The held instructions are never part of it. */
+  listAllTasks() {
+    return { tasks: this.store.allTasks().sort((a, b) => b.createdAt - a.createdAt).slice(0, 500).map((task) => ({
+      taskId: task.id, botId: task.botId, projectId: task.projectId, title: task.title, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
+      hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage), ...(task.error ? { error: task.error } : {}), ...(task.abandonedAt ? { abandoned: true } : {}),
+      createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString() })) };
+  }
+
+  /**
+   * The owner declares a launch of unknown outcome abandoned: it becomes failed with that reason, its held instructions are
+   * dropped, and it no longer blocks rebinding, connecting or disconnecting. T3 may still hold a thread for it.
+   */
+  async abandonTask(id: string) {
+    this.available();
+    if (!TASK_ID.test(id)) throw new ResearchError("invalid_request", "That is not a research task id.");
+    return this.serial(id, async () => {
+      const task = this.store.task(id);
+      if (!task) throw new ResearchError("task_not_found", "No such research task.");
+      if (this.launching.has(id)) throw new ResearchError("conflict", "This launch is in flight right now. Try again in a moment.");
+      if (task.status !== "unknown" && task.status !== "pending-launch") throw new ResearchError("conflict", `Only a launch of unknown outcome can be abandoned; this task is ${task.status}.`);
+      const patched = this.store.patchTask(id, { status: "failed", abandonedAt: this.now(), pendingMessage: undefined, note: undefined,
+        error: `Abandoned by the owner: the launch outcome was never confirmed. T3 may still hold a thread titled "${task.title} (${task.id})".` });
+      return { taskId: patched.id, status: patched.status, ...(patched.error ? { error: patched.error } : {}) };
+    });
+  }
+
+  /** Removes finished tasks (completed, failed, stopped) from the ledger, optionally only older ones. Open and unknown tasks are never removed. */
+  pruneTasks(opts: { olderThanDays?: number; botId?: string } = {}) {
+    this.available();
+    const cutoff = this.now() - (opts.olderThanDays ?? 0) * 86_400_000;
+    const drop = this.store.allTasks().filter((task) => TERMINAL.has(task.status) && task.updatedAt <= cutoff && (opts.botId === undefined || task.botId === opts.botId) && !this.launching.has(task.id));
+    const removed = this.store.removeTasks(drop.map((task) => task.id));
+    return { removed, remaining: this.store.allTasks().length };
+  }
 
   // ---- Bot-facing task operations ---------------------------------------------------------------------------------
 
   private view(task: ResearchTask) {
-    const outcomeUnknown = OPEN_UNKNOWN(task);
+    const note = OPEN_UNKNOWN(task)
+      ? "The launch may or may not have reached the research T3. Do not start this work again; call get_task_status later."
+      : task.status === "unknown" && task.t3ThreadId
+        ? `The state of this task could not be confirmed right now, but T3 does hold its thread. Do not start the work again: call get_task_status later, or ask the owner to look at the research T3.${task.note ? ` ${task.note}` : ""}`
+        : task.status === "waiting-input" ? "The task is waiting for the owner to approve or answer in the research T3." : task.note;
     return {
       taskId: task.id, title: task.title, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
       ...(task.lastSeenAt ? { lastSeenAt: new Date(task.lastSeenAt).toISOString() } : {}), createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString(),
-      ...(task.error ? { error: task.error } : {}),
-      ...(outcomeUnknown ? { note: "The launch may or may not have reached the research T3. Do not start this work again; call get_task_status later." } : {}),
-      ...(task.status === "waiting-input" ? { note: "The task is waiting for the owner to approve or answer in the research T3." } : {}),
+      ...(task.error ? { error: task.error } : {}), ...(task.abandonedAt ? { abandoned: true } : {}), ...(note ? { note } : {}),
     };
   }
 
@@ -260,10 +327,19 @@ export class ResearchT3Service {
     return { task, binding };
   }
 
+  /** The Bot's binding as it is now, which must still be the one `expected` was read from: same project, environment and revision. */
+  private unchangedBinding(botId: string, expected: Binding): Binding {
+    const now = this.activeBinding(botId);
+    if (now.projectId !== expected.projectId || now.environmentId !== expected.environmentId || now.revision !== expected.revision) {
+      throw new ResearchError("conflict", "This Bot's research binding changed while the request was running. Nothing was sent.");
+    }
+    return now;
+  }
+
   async projectStatus(botId: string) {
     const binding = this.activeBinding(botId);
     const project = await this.deps.connector.readProject(binding.projectId);
-    if (!project) { this.store.disableBinding(botId, "project-gone"); throw new ResearchError("project_gone", "The bound research project no longer exists. The binding was disabled."); }
+    if (!project) { this.disableIfUnchanged(binding, "project-gone"); throw new ResearchError("project_gone", "The bound research project no longer exists. The binding was disabled."); }
     const tasks = this.store.tasksFor(botId, binding.environmentId, binding.projectId), count = (...states: string[]) => tasks.filter((task) => states.includes(task.status)).length;
     return { bound: true, project: { title: project.title, archived: project.archived }, reachable: true,
       tasks: { active: count("pending-launch", "accepted", "running", "waiting-input"), waitingForInput: count("waiting-input"), unknown: count("unknown"), total: tasks.length } };
@@ -274,44 +350,59 @@ export class ResearchT3Service {
     return { tasks: this.store.tasksFor(botId, binding.environmentId, binding.projectId).sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map((task) => this.view(task)) };
   }
 
-  /** Creates the ledger row first, then makes the one launch call, and returns without waiting for the work. */
+  /**
+   * Creates the ledger row first, then makes the one launch call, and returns without waiting for the work. The binding
+   * is read again after every wait and once more right before the request leaves: a launch never goes to a project the Bot is no longer bound to.
+   */
   async startTask(botId: string, args: { title: string; instructions: string }, stillActive: () => void = () => {}) {
     const binding = this.activeBinding(botId);
     const project = await this.deps.connector.readProject(binding.projectId);
-    if (!project) { this.store.disableBinding(botId, "project-gone"); throw new ResearchError("project_gone", "The bound research project no longer exists. The binding was disabled."); }
+    if (!project) { this.disableIfUnchanged(binding, "project-gone"); throw new ResearchError("project_gone", "The bound research project no longer exists. The binding was disabled."); }
+    const current = this.unchangedBinding(botId, binding);
     const epoch = this.deps.connector.currentEpoch();
     stillActive();
     const title = args.title.replace(CONTROL, " ").trim().slice(0, MAX_TITLE) || "Research task";
-    const task = this.store.createTask({ botId, environmentId: binding.environmentId, projectId: binding.projectId, sessionEpoch: epoch, title, pendingMessage: args.instructions });
-    return this.serial(task.id, () => this.launchTask(task, args.instructions));
+    const task = this.store.createTask({ botId, environmentId: current.environmentId, projectId: current.projectId, sessionEpoch: epoch, title, pendingMessage: args.instructions });
+    return this.serial(task.id, () => this.launchTask(task, args.instructions, current));
   }
 
-  private async launchTask(task: ResearchTask, message: string) {
+  private async launchTask(task: ResearchTask, message: string, binding: Binding) {
     this.launching.add(task.id);
     try {
-      const thread = await this.deps.connector.launch(task, message);
-      if (thread.projectId !== task.projectId) {
-        return this.view(this.store.patchTask(task.id, { status: "unknown", error: "T3 placed the thread outside the bound project, so it is not trusted.", lastSeenAt: this.now() }));
+      let thread: T3Thread;
+      try {
+        thread = await this.deps.connector.launch(task, message, { beforeSend: () => { this.unchangedBinding(task.botId, binding); } });
+      } catch (error) {
+        // Any failure after the request left is unknown unless T3 itself proved the launch did not run; unknown keeps the instructions and the clientRequestId.
+        if (isResearchError(error) && !error.outcomeUnknown) return this.view(this.store.patchTask(task.id, { status: "failed", error: error.message.slice(0, 500), pendingMessage: undefined }));
+        return this.view(this.store.patchTask(task.id, { status: "unknown", error: "The launch outcome is unknown: T3 did not confirm it." }));
       }
-      return this.view(this.adopt(task.id, thread));
-    } catch (error) {
-      if (!isResearchError(error)) throw error;
-      const unknown = error.outcomeUnknown;
-      const patch = unknown
-        ? { status: "unknown" as const, error: "The launch outcome is unknown: T3 did not confirm it." }
-        : { status: "failed" as const, error: error.message.slice(0, 500), pendingMessage: undefined };
-      return this.view(this.store.patchTask(task.id, patch));
+      return this.view(this.adopted(task, thread));
     } finally { this.launching.delete(task.id); }
   }
 
+  /** Takes T3's answer for a launch. A thread reported outside the bound project, or one that cannot be stored, is not trusted. */
+  private adopted(task: ResearchTask, thread: T3Thread): ResearchTask {
+    if (thread.projectId !== task.projectId) return this.store.patchTask(task.id, { status: "unknown", error: "T3 placed the thread outside the bound project, so it is not trusted.", lastSeenAt: this.now() });
+    try { return this.adopt(task.id, thread); } catch {
+      return this.store.patchTask(task.id, { status: "unknown", error: "T3 accepted the launch but its answer could not be stored. The thread is found again from the research T3." });
+    }
+  }
+
   private adopt(id: string, thread: T3Thread): ResearchTask {
-    const mapped = mapThreadStatus(thread);
-    return this.store.patchTask(id, { t3ThreadId: thread.threadId, status: mapped, t3Status: thread.status, lastSeenAt: this.now(), error: undefined, pendingMessage: undefined });
+    const { status, note } = interpretThread(thread);
+    return this.store.patchTask(id, { t3ThreadId: thread.threadId, status, t3Status: thread.status, lastSeenAt: this.now(), error: undefined, note, pendingMessage: undefined });
   }
 
   async getTaskStatus(botId: string, id: string) {
     const { task } = this.ownTask(botId, id);
     return this.serial(id, async () => this.view(await this.refresh(this.store.task(id) ?? task)));
+  }
+
+  /** A same-id retry that T3 (or this side) refused outright is final: the task failed. The text keeps the earlier attempt's uncertainty in view. */
+  private failedRetry(task: ResearchTask, error: ResearchError): ResearchTask {
+    return this.store.patchTask(task.id, { status: "failed", pendingMessage: undefined,
+      error: `${error.message} An earlier attempt of this launch had an unknown outcome, so the research T3 may hold a thread titled "${task.title} (${task.id})": look there before starting the work again.` });
   }
 
   /** Brings a task up to date with T3. A launch of unknown outcome is repeated with its own clientRequestId or reconciled by thread list. */
@@ -320,17 +411,29 @@ export class ResearchT3Service {
       if (this.launching.has(task.id)) return task;
       if (task.status !== "unknown" && task.status !== "pending-launch") return task;
       try {
-        if (task.pendingMessage && task.sessionEpoch === this.deps.connector.currentEpoch()) {
-          this.launching.add(task.id);
-          try {
-            const thread = await this.deps.connector.launch(task, task.pendingMessage);
-            if (thread.projectId !== task.projectId) return this.store.patchTask(task.id, { status: "unknown", error: "T3 placed the thread outside the bound project, so it is not trusted.", lastSeenAt: this.now() });
-            return this.adopt(task.id, thread);
-          } finally { this.launching.delete(task.id); }
+        if (task.pendingMessage) {
+          let sameEpoch = false;
+          try { sameEpoch = task.sessionEpoch === this.deps.connector.currentEpoch(); } catch (error) { if (isResearchError(error)) return this.failedRetry(task, error); throw error; }
+          if (sameEpoch) {
+            this.launching.add(task.id);
+            try {
+              const thread = await this.deps.connector.launch(task, task.pendingMessage, { beforeSend: () => {
+                const binding = this.activeBinding(task.botId);
+                if (binding.projectId !== task.projectId || binding.environmentId !== task.environmentId) throw new ResearchError("conflict", "This Bot's research binding changed. The launch was not repeated.");
+              } });
+              return this.adopted(task, thread);
+            } catch (error) {
+              if (isResearchError(error) && !error.outcomeUnknown) return this.failedRetry(task, error);
+              return this.store.patchTask(task.id, { status: "unknown", error: (isResearchError(error) ? error.message : "The launch could not be repeated.").slice(0, 500) });
+            } finally { this.launching.delete(task.id); }
+          }
         }
-        const found = (await this.deps.connector.listThreads(task.projectId, { titleContains: task.id })).filter((thread) => thread.title.includes(`(${task.id})`));
-        if (found.length === 1) return this.adopt(task.id, found[0]!);
-        return this.store.patchTask(task.id, { status: "unknown", error: found.length ? "More than one T3 thread matches this task; it was not guessed." : "The launch was sent under a credential that no longer exists and T3 shows no matching thread. Check the research T3, and start the work again only if it is not there." });
+        // The credential changed since the launch, so it cannot be repeated: look for the thread it made. Only the exact title this integration set counts, and never a thread another task already owns.
+        const wanted = `${task.title} (${task.id})`, claimed = new Set(this.store.allTasks().filter((other) => other.id !== task.id && other.t3ThreadId).map((other) => other.t3ThreadId));
+        const { threads, truncated } = await this.deps.connector.listThreads(task.projectId, { titleContains: task.id });
+        const found = threads.filter((thread) => thread.title === wanted && !claimed.has(thread.threadId));
+        if (found.length === 1) return this.adopted(task, found[0]!);
+        return this.store.patchTask(task.id, { status: "unknown", error: found.length ? "More than one T3 thread matches this task; it was not guessed." : truncated ? "T3's thread list was cut short, so the thread could not be ruled in or out." : "The launch was sent under a credential that no longer exists and T3 shows no matching thread. Check the research T3, and start the work again only if it is not there." });
       } catch (error) {
         if (!isResearchError(error)) throw error;
         return this.store.patchTask(task.id, { status: "unknown", error: error.message.slice(0, 500) });
@@ -338,7 +441,8 @@ export class ResearchT3Service {
     }
     try {
       const { thread } = await this.deps.connector.readThread(task, { limit: 1 });
-      return this.store.patchTask(task.id, { status: mapThreadStatus(thread), t3Status: thread.status, lastSeenAt: this.now(), error: undefined });
+      const { status, note } = interpretThread(thread);
+      return this.store.patchTask(task.id, { status, t3Status: thread.status, lastSeenAt: this.now(), error: undefined, note });
     } catch (error) {
       if (!isResearchError(error)) throw error;
       if (error.code === "task_not_found") await this.checkProjectStillThere(task);
@@ -347,7 +451,9 @@ export class ResearchT3Service {
   }
 
   private async checkProjectStillThere(task: ResearchTask): Promise<void> {
-    try { if (!(await this.deps.connector.readProject(task.projectId))) this.store.disableBinding(task.botId, "project-gone"); } catch { /* unreachable is not gone */ }
+    const binding = this.store.binding(task.botId);
+    if (!binding?.enabled || binding.projectId !== task.projectId) return;
+    try { if (!(await this.deps.connector.readProject(task.projectId))) this.disableIfUnchanged(binding, "project-gone"); } catch { /* unreachable is not gone */ }
   }
 
   async readTask(botId: string, id: string, after?: number) {

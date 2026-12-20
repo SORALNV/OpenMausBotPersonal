@@ -162,8 +162,8 @@ describe("the connector", () => {
     await f.host.service.startTask("bot-a", { title: "t", instructions: "go" });
     const stray = [...f.fake.threads.values()][0]!;
     f.fake.threads.set("stray", { ...stray, threadId: "stray", projectId: "proj-2", clientKey: "other" });
-    const connector = (f.host as unknown as { service: { deps: { connector: { listThreads(id: string): Promise<Array<{ threadId: string }>> } } } }).service.deps.connector;
-    expect((await connector.listThreads("proj-1")).map((thread) => thread.threadId)).toEqual([stray.threadId]);
+    const connector = (f.host as unknown as { service: { deps: { connector: { listThreads(id: string): Promise<{ threads: Array<{ threadId: string }> }> } } } }).service.deps.connector;
+    expect((await connector.listThreads("proj-1")).threads.map((thread) => thread.threadId)).toEqual([stray.threadId]);
     expect(f.fake.calls.filter((call) => call.tool === "t3_thread_list").every((call) => call.args.projectId === "proj-1" && call.args.allProjects === undefined)).toBe(true);
   });
 
@@ -177,7 +177,7 @@ describe("the connector", () => {
 
   it("maps every documented T3 thread status", () => {
     expect(mapThreadStatus({ status: "running", pendingRequestCount: 1 })).toBe("waiting-input");
-    expect(mapThreadStatus({ status: "completed", waitingForInput: true })).toBe("waiting-input");
+    expect(mapThreadStatus({ status: "completed", waitingForInput: true })).toBe("completed");
     expect(mapThreadStatus({ status: "running" })).toBe("running");
     expect(mapThreadStatus({ status: "something-new" })).toBe("unknown");
   });

@@ -81,6 +81,7 @@ describe("connecting through the headless OAuth flow", () => {
     const f = await setup();
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
     f.fake.environmentId = "another-environment";
+    writeFileSync(join(f.baseDir, "userdata", "environment-id"), "another-environment\n");
     expect((await refusal(f.host.service.connect())).code).toBe("environment_mismatch");
     expect(f.host.service.hasActiveBinding("bot-a")).toBe(true);
     await f.host.service.connect({ confirmEnvironmentChange: true });
@@ -145,13 +146,15 @@ describe("binding a Bot to a project", () => {
     expect(f.host.service.bindingFor("bot-a")).toMatchObject({ enabled: false, disabledReason: "project-gone", projectId: "proj-1" });
   });
 
-  it("notices a vanished project when the owner lists projects, and shows who holds each", async () => {
+  it("lists projects with who holds each, without side effects; only a confirmed read of the project disables a binding", async () => {
     const f = await setup();
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
-    expect(await f.host.service.projects()).toEqual([
-      { id: "proj-1", title: "Project One", archived: false, boundBotId: "bot-a" }, { id: "proj-2", title: "Project Two", archived: false, boundBotId: null }]);
+    expect(await f.host.service.projects()).toEqual({ truncated: false, projects: [
+      { id: "proj-1", title: "Project One", archived: false, boundBotId: "bot-a" }, { id: "proj-2", title: "Project Two", archived: false, boundBotId: null }] });
     f.fake.removeProject("proj-1");
-    await f.host.service.projects();
+    expect((await f.host.service.projects()).projects.map((project) => project.id)).toEqual(["proj-2"]);
+    expect(f.host.service.bindingFor("bot-a")).toMatchObject({ enabled: true, revision: 1 });
+    expect(await f.host.service.check()).toMatchObject({ disabledBindings: ["bot-a"] });
     expect(f.host.service.bindingFor("bot-a")?.disabledReason).toBe("project-gone");
   });
 
@@ -208,7 +211,9 @@ describe("tasks", () => {
     const expectations: Array<[string, Record<string, unknown>, string]> = [
       ["queued", {}, "accepted"], ["preparing", {}, "accepted"], ["starting", {}, "accepted"], ["running", {}, "running"],
       ["running", { waitingForInput: true }, "waiting-input"], ["running", { pendingRequestCount: 2 }, "waiting-input"], ["waiting", {}, "waiting-input"],
-      ["completed", {}, "completed"], ["failed", {}, "failed"], ["interrupted", {}, "stopped"], ["cancelled", {}, "stopped"], ["rolled_back", {}, "unknown"], ["idle", {}, "unknown"], ["strange", {}, "unknown"],
+      ["completed", {}, "completed"], ["failed", {}, "failed"], ["interrupted", {}, "stopped"], ["cancelled", {}, "stopped"], ["rolled_back", {}, "stopped"], ["strange", {}, "unknown"],
+      ["completed", { waitingForInput: true, pendingRequestCount: 2 }, "completed"], ["failed", { pendingRequestCount: 1 }, "failed"], ["interrupted", { waitingForInput: true }, "stopped"],
+      ["idle", { runStatus: "completed" }, "completed"], ["idle", { runStatus: "failed" }, "failed"], ["idle", { runStatus: null }, "accepted"], ["idle", { runStatus: "running" }, "unknown"],
     ];
     for (const [t3, extra, mapped] of expectations) {
       f.fake.setStatus(thread.threadId, t3, extra);

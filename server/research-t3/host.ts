@@ -45,7 +45,7 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
     const task = deps.store.taskByThread(botId, threadId);
     return task ? !botDrivenConversation(task) : deps.store.bot(botId)?.threadId === threadId;
   };
-  const refuse = (status: number, error: string, code: string) => ({ status, body: { error, code } });
+  const refuse = (status: number, error: string, code: string, extra: Record<string, unknown> = {}) => ({ status, body: { error, code, ...extra } });
 
   return {
     service,
@@ -60,7 +60,10 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
       try {
         return { status: 200, body: { ok: true, ...(await service.call(call.botId, parsed.data, call.stillActive) as Record<string, unknown>) } };
       } catch (error) {
-        if (isResearchError(error)) return refuse(error.status === 404 ? 409 : error.status, error.message, error.code);
+        if (isResearchError(error)) {
+          return refuse(error.status === 404 ? 409 : error.status, error.message, error.code,
+            error.outcomeUnknown ? { outcomeUnknown: true, note: "The request may have reached the research T3 and been acted on. Do not repeat it; call get_task_status to find out." } : {});
+        }
         if ((error as { status?: number } | null)?.status === 401) throw error;
         return refuse(502, "The research T3 request failed.", "t3_error");
       }

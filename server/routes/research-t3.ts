@@ -5,6 +5,7 @@ import { PASS, type RouteHandler } from "./table.ts";
 
 const connectBody = z.strictObject({ confirmEnvironmentChange: z.boolean().optional(), acknowledgeUnknownLaunches: z.boolean().optional() });
 const disconnectBody = z.strictObject({ acknowledgeUnknownLaunches: z.boolean().optional() });
+const pruneBody = z.strictObject({ olderThanDays: z.number().int().min(0).max(3650).optional(), botId: z.string().min(1).max(160).optional() });
 const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expectedRevision: z.number().int().min(0).optional() });
 
 const binding = (value: ReturnType<ResearchT3Service["bindingFor"]>) => value && ({ botId: value.botId, projectId: value.projectId, workspacePath: value.workspacePath, enabled: value.enabled,
@@ -38,7 +39,11 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service }): Ro
       }
       if (method === "POST" && path === "/api/research-t3/connect") { await service.connect(await body(connectBody)); return json(res, 200, service.snapshot()); }
       if (method === "POST" && path === "/api/research-t3/disconnect") { service.disconnect(await body(disconnectBody)); return json(res, 200, service.snapshot()); }
-      if (method === "GET" && path === "/api/research-t3/projects") return json(res, 200, { projects: await service.projects() });
+      if (method === "GET" && path === "/api/research-t3/projects") return json(res, 200, await service.projects());
+      if (method === "GET" && path === "/api/research-t3/tasks") return json(res, 200, service.listAllTasks());
+      if (method === "POST" && path === "/api/research-t3/tasks/prune") return json(res, 200, service.pruneTasks(await body(pruneBody)));
+      const abandon = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/abandon$/u);
+      if (method === "POST" && abandon) { await body(z.strictObject({})); return json(res, 200, await service.abandonTask(abandon[1]!)); }
       if (method === "POST" && path === "/api/research-t3/check") return json(res, 200, { ...(await service.check()), ok: true });
       return json(res, path.startsWith("/api/research-t3/") ? 404 : 405, { error: "not found" });
     } catch (error) {

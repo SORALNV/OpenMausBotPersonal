@@ -59,7 +59,8 @@ beforeAll(async () => {
   url = fixture.info.url; dataDir = realpathSync(fixture.info.dataDir); evidence = `${fixture.info.logPath}.research-t3.json`;
   // The t3 CLI stand-in: prints the fake's approver session and records how the server ran it.
   const cli = join(root, "fake-t3"), baseDir = join(root, "research-base");
-  mkdirSync(baseDir);
+  mkdirSync(join(baseDir, "userdata"), { recursive: true });
+  writeFileSync(join(baseDir, "userdata", "environment-id"), `${fake.environmentId}\n`);
   writeFileSync(cli, `#!/bin/sh\necho "$@" > ${JSON.stringify(join(root, "cli-args.txt"))}\n/usr/bin/env > ${JSON.stringify(join(root, "cli-env.txt"))}\necho ${fake.approverToken}\n`, { mode: 0o755 }); chmodSync(cli, 0o755);
   await waitForExit(fixture.child, { signal: "SIGTERM" });
   const privateDir = join(dataDir, "private"); mkdirSync(privateDir, { recursive: true, mode: 0o700 }); chmodSync(privateDir, 0o700);
@@ -76,6 +77,8 @@ afterAll(async () => {
   await waitForExit(restarted, { signal: "SIGTERM" });
   await fixture?.close(); await fake?.close();
   if (root) rmSync(root, { recursive: true, force: true });
+  // Every call the real server made to the fake T3 satisfied T3's real input schemas.
+  expect(fake?.rejected).toEqual([]);
 });
 
 it("connects through the owner route with a scrubbed CLI environment and keeps the token off every response", async () => {

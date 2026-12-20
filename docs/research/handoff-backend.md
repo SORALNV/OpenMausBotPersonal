@@ -2,8 +2,8 @@
 
 Branch `feat/research-t3-backend` (from `feat/research-t3-phase1`). The binding contract is `docs/research/phase1-spec.md`;
 this file is what was built, the exact API, and what is and is not verified. Personal build only
-(`OMB_PERSONAL_BUILD=1`, not Windows). Everything below was tested against a fixture, never a real research T3 (see
-"Unverified").
+(`OMB_PERSONAL_BUILD=1`, not Windows). Everything below was tested against a fixture; what was also checked against a throwaway real T3 Code 0.1.16, and what was not, is listed in
+"What is verified against a real T3".
 
 ## Files
 
@@ -17,10 +17,14 @@ this file is what was built, the exact API, and what is and is not verified. Per
 | `server/research-t3/connector.ts` | pinned-environment guard, project list/read, project-scoped thread ops, launch, read, interrupt, status mapping |
 | `server/research-t3/service.ts` | binding rules, task state machine, owner operations, the Bot-facing `call` |
 | `server/research-t3/workspace-path.ts` | realpath / exists / is a folder / outside OMB's data |
+| `server/research-t3/base-dir.ts` | `validResearchBaseDir` (realpath, case-insensitive, whole segments) and `environmentIdOnDisk` (read-only) |
+| `server/research-t3/bounded.ts` | `readBounded`: size-capped body read while streaming |
 | `server/research-t3/host.ts` | the one factory `server/index.ts` calls: visibility, call-time gate, bot-deletion hook |
 | `server/routes/research-t3.ts` | owner routes |
 | `server/drivers/agents-research-t3-tool.ts` | the `research_t3` tool definition and the guidance prompt |
-| `server/research-t3/testing/fake-t3.ts`, `harness.ts` | the fake T3 server (identity, OAuth, `/mcp`) and a stack builder |
+| `server/research-t3/testing/fake-t3.ts`, `harness.ts` | the fake T3 server (identity, OAuth, `/mcp`, every call validated against the real input schemas) and a stack builder |
+| `server/research-t3/testing/t3-0.1.16-tool-schemas.json` | `inputSchema` of the 7 tools we use, captured from `tools/list` of a real T3 Code 0.1.16 |
+| `server/research-t3/hardening.test.ts` | regression tests for the adversarial review (H1, M1-M6, L1-L8) |
 
 Registration edits (all minimal): `server/index.ts` (+10 lines net; listed ratchet 15486, now 15191), `server/routes/personal-internal.ts`,
 `server/drivers/agents-catalog.ts`, `agents-catalog-profile.ts`, `agents-mcp-env.ts`, `agents-tool-groups.ts`, `agents-call.ts`.
@@ -46,11 +50,19 @@ Binding     { botId; environmentId; projectId; workspacePath /* realpath of the 
               disabledReason?: "unbound"|"bot-deleted"|"project-gone"|"environment-changed"; createdAt; updatedAt; revision }
 Credentials { accessToken; expiresAt; issuedAt; access; environmentId; baseUrl; epoch /* names the OAuth session */ }
 ResearchTask{ id /* rt_<16 hex> */; botId; environmentId; projectId; t3ThreadId?; clientRequestId /* omb-rt_… */;
-              sessionEpoch; title; status; t3Status?; lastSeenAt?; createdAt; updatedAt; error?; pendingMessage? }
+              sessionEpoch; title; status; t3Status? /* ≤60, clipped */; lastSeenAt?; createdAt; updatedAt; error?; note?;
+              abandonedAt? /* owner declared the unknown launch abandoned; status is then failed */; pendingMessage? }
 status: "pending-launch"|"accepted"|"running"|"waiting-input"|"completed"|"failed"|"stopped"|"unknown"
 ```
 
-Additions to the spec's types: `Binding.disabledReason`, `Task.sessionEpoch`, `Task.pendingMessage`, `Connection.baseDir/modelSelection/t3Binary`.
+Additions to the spec's types: `Binding.disabledReason`, `Task.sessionEpoch`, `Task.pendingMessage`, `Task.note`, `Task.abandonedAt`,
+`Connection.baseDir/modelSelection/t3Binary`.
+
+Text that comes from T3 (status, titles, item roles, identifiers) is clipped and stripped of control characters before it is stored
+or shown, an identifier that is not a plain string of at most 300 characters makes the reply unusable (never clipped into a different
+id), and `patchTask` validates the whole row against the ledger schema before writing, so no T3 reply can leave a file the next start
+refuses. A patch that changes nothing writes nothing (a new `lastSeenAt` alone is kept in memory). The ledger is capped at 5000 rows
+and about 6 MB (the loader accepts 8 MB); `start_task` over the cap fails with `ledger_full` and says how to free space.
 
 `workspacePath`: T3's project root, resolved by `validateBotCwd` + `realpath`, must exist as a folder and lie outside OMB's data
 folder (`sharedProjectFolder`). It is informational for the owner. It is never written to `bot.cwd`, never passed to a
@@ -61,15 +73,21 @@ decides the thread's cwd.
 
 `POST /api/research-t3/connect`, in order:
 
-1. Probe `GET <baseUrl>/.well-known/t3/environment` (loopback only, port 3773 refused, no redirects) for the environment id.
+0. One connect at a time (`conflict` otherwise).
+1. Probe `GET <baseUrl>/.well-known/t3/environment` (loopback only, port 3773 refused, no redirects, body read with a 200 kB cap while streaming) for the environment id.
 2. If an environment is already pinned and differs: refuse (`environment_mismatch`) unless `confirmEnvironmentChange:true`.
 3. Refuse while a launch is of unknown outcome under the current credential (`launch_outstanding`), unless `acknowledgeUnknownLaunches:true`.
 4. `execFile(<t3>, ["auth","session","issue","--base-dir",<baseDir>,"--ttl","5m","--label","openmausbot-research-setup","--token-only"])`
    with `env` exactly `{HOME, PATH, T3CODE_HOME:<baseDir>}` (30 s, 64 KB). Binary: `connection.t3Binary`, else
-   `~/.local/bin/t3`, `/opt/homebrew/bin/t3`, `/usr/local/bin/t3`. `baseDir` must exist and never be inside `~/.t3`.
+   `~/.local/bin/t3`, `/opt/homebrew/bin/t3`, `/usr/local/bin/t3`. `baseDir` must exist and must not be, lie inside, or contain `~/.t3`
+   (real paths, case-insensitive, whole path segments, so `~/.t3/..x`, `~/.T3` and a link into `~/.t3` are refused).
+   Before the CLI runs, `<baseDir>/userdata/environment-id` (a plain file inside the base folder, read-only, never written) must equal
+   the probed environment id: absent or unreadable gives `setup_failed`, different gives `environment_mismatch`, and nothing is issued.
 5. register, approval, decision (access level from the connection), token (S256 PKCE, `resource=<origin>/mcp`).
 6. Confirm with the new token: `initialize` + `t3_environment_read` must return the announced environment id.
-7. Save credentials (new `epoch`), then pin the connection. Re-pinning a different environment disables the bindings of the old one
+7. Re-read the saved connection; if its `baseUrl`, `baseDir` or `access` changed while the exchange ran, refuse with `conflict` and save
+   nothing. Otherwise save credentials (new `epoch`), then pin the connection built on the connection as saved now (so a
+   `modelSelection` saved during the exchange is kept). Re-pinning a different environment disables the bindings of the old one
    (`environment-changed`).
 
 Tokens last 30 days, no refresh grant: re-run connect. `expiringSoon` is true inside 7 days. `disconnect` forgets the token only
@@ -80,7 +98,7 @@ Tokens last 30 days, no refresh grant: re-run connect. `expiringSoon` is true in
 Errors are `{error: string, code: string}` with `code` one of: `store_unavailable 503, not_connected 409, credentials_expired 409,
 environment_mismatch 409, invalid_base_url 400, invalid_request 400, unreachable 502, timeout 504, unauthorized 409, unsupported 501,
 t3_error 502, too_large 502, setup_failed 502, launch_outstanding 409, project_gone 404, project_taken 409, workspace_invalid 400,
-no_binding 404, binding_disabled 409, task_not_found 404, conflict 409`. Bodies are strict zod objects: unknown fields are 400.
+no_binding 404, binding_disabled 409, task_not_found 404, conflict 409, ledger_full 409, not_available 409`. Bodies are strict zod objects: unknown fields are 400.
 `Cache-Control: no-store`.
 
 ```
@@ -99,16 +117,33 @@ PUT  /api/research-t3     { baseUrl?, access?, baseDir?, modelSelection?: {insta
 
 POST /api/research-t3/connect     { confirmEnvironmentChange?: boolean, acknowledgeUnknownLaunches?: boolean }   -> 200 snapshot
 POST /api/research-t3/disconnect  { acknowledgeUnknownLaunches?: boolean }                                      -> 200 snapshot
-POST /api/research-t3/check       {}   -> 200 { ok: true, environmentId, serverVersion? }   (identity + token round trip)
+POST /api/research-t3/check       {}
+  200 { ok: true, environmentId, serverVersion?, disabledBindings?: [botId] }
+  Identity + token round trip, then a `t3_project_read` for each enabled binding; a binding is disabled ("project-gone") only when
+  T3 confirms that project is gone. An unreachable T3 or any unrecognised error never disables a binding.
 GET  /api/research-t3/projects
-  200 { projects: [{ id, title, archived: boolean, boundBotId: string|null }] }
-  Side effect: an enabled binding whose project is no longer listed is disabled ("project-gone").
+  200 { projects: [{ id, title, archived: boolean, boundBotId: string|null }], truncated: boolean }
+  No side effects. `truncated` means the list stopped at 10 pages of 100: a project missing from it is NOT known to be gone.
+
+GET  /api/research-t3/tasks
+  200 { tasks: [{ taskId, botId, projectId, title, status, t3Status?, hasThread, retryable /* instructions still held */, error?,
+                  abandoned?, createdAt, updatedAt }] }     // newest first, at most 500; never the held instructions
+POST /api/research-t3/tasks/:taskId/abandon   {}
+  200 { taskId, status: "failed", error }
+  The owner asserts that a launch of unknown outcome (status unknown or pending-launch) is to be given up: it becomes `failed`
+  ("Abandoned by the owner ... T3 may still hold a thread titled "<title> (<taskId>)""), `abandonedAt` is set, the held instructions
+  are dropped and it is never repeated. It then no longer blocks rebinding, `connect` or `disconnect`. 409 conflict for any other
+  status or a launch in flight; 404 task_not_found; 400 invalid_request for a malformed id. T3 may still hold a thread: the owner should look.
+POST /api/research-t3/tasks/prune   { olderThanDays?: 0..3650 (default 0), botId? }
+  200 { removed, remaining }
+  Removes completed, failed and stopped tasks (optionally only those last updated before the cutoff, or one Bot's). Unknown, pending
+  and active tasks are never removed.
 
 GET    /api/bots/:id/research-binding   -> 200 { binding: null | Binding(no environmentId) }
 PUT    /api/bots/:id/research-binding   { projectId, expectedRevision? }
   200 { binding: { botId, projectId, workspacePath, enabled, disabledReason?, revision, createdAt, updatedAt } }
   404 invalid_request (no such Bot), 404 project_gone, 400 workspace_invalid, 409 project_taken | conflict (stale revision) |
-  launch_outstanding (changing project while a launch of the current one is unknown) | not_connected
+  launch_outstanding (changing project while a launch of the current one is unknown; the message names the task and the abandon route) | not_connected
 DELETE /api/bots/:id/research-binding   -> 200 { binding } (enabled:false, disabledReason:"unbound"); 404 no_binding
 ```
 
@@ -144,29 +179,46 @@ Results never contain a thread id, project id, token, address or folder. `read_t
 ## State machine
 
 ```
-start_task ─ ledger row "pending-launch" (clientRequestId omb-<taskId>, sessionEpoch, pendingMessage) persisted FIRST
-            └ t3_thread_launch (30 s)
+start_task ─ read the binding, t3_project_read, read the binding AGAIN (project, environment and revision must be unchanged, else conflict)
+            ─ ledger row "pending-launch" (clientRequestId omb-<taskId>, sessionEpoch, pendingMessage) persisted FIRST
+            └ t3_thread_launch (30 s); the binding is checked a third time right before the request leaves (after any handshake)
                  ├ thread confirmed ─────────────── mapped status; pendingMessage cleared
-                 ├ T3 answers with an error ─────── failed   (except T3 code orchestration_error → unknown)
-                 └ timeout / transport / HTTP 5xx / oversize reply ── unknown (never failed)
-unknown (no thread) ── get_task_status ─┬ same epoch: repeat launch with the SAME clientRequestId → thread (same one if T3 had it)
-                                        ├ different epoch (re-authorized): t3_thread_list titleContains "<taskId>"; exactly one → adopt, else stays unknown
+                 ├ failure BEFORE the request left (not_connected, credentials_expired, environment_mismatch, binding changed) ── failed
+                 ├ T3 refused it: tool error code invalid_request | capability_denied | runtime_mode_escalation_denied | target_required,
+                 │   HTTP 401/403, or JSON-RPC -32602 "Invalid parameters" (arguments rejected before anything ran) ── failed, instructions dropped
+                 └ EVERYTHING else after the request left ── unknown, instructions and clientRequestId kept:
+                     timeout, transport error, HTTP 4xx/5xx, a reply that cannot be read or validated (not JSON, wrong shape, unusable thread id),
+                     an unknown session that stays unknown after a fresh handshake, any other tool error code (orchestration_error, ...)
+unknown (no thread) ── get_task_status ─┬ same epoch: repeat launch with the SAME clientRequestId → thread (the same one if T3 had it)
+                                        │     retry refused outright (definite error as above, or credentials expired / not connected) → failed,
+                                        │     text keeps "an earlier attempt had an unknown outcome ... look in the research T3"
+                                        │     retry unknown again → stays unknown
+                                        ├ different epoch (re-authorized): t3_thread_list titleContains "<taskId>"; adopt only a thread whose title is
+                                        │     EXACTLY "<title> (<taskId>)", that no other task owns, and when it is the only one; else stays unknown
                                         └ T3 unreachable → stays unknown
+owner: POST /api/research-t3/tasks/:id/abandon → failed ("Abandoned by the owner")
 process restart with "pending-launch" rows → unknown
-thread known: each read maps T3 status:
-   preparing|queued|starting→accepted  running→running  waiting|waitingForInput|pendingRequestCount>0→waiting-input
-   completed→completed  failed→failed  interrupted|cancelled→stopped  anything else, or a read failure→unknown (next read re-maps)
+thread known: each read maps T3 status (a finished run wins over any waiting flag):
+   completed→completed  failed→failed  interrupted|cancelled→stopped  rolled_back→stopped (+ note: the run was undone)
+   waiting|waitingForInput|pendingRequestCount>0→waiting-input  preparing|queued|starting→accepted  running→running
+   idle→ completed / failed / stopped when the NEWEST run in t3_thread_read.recentRuns says so;
+         accepted + note when no run is listed or the runs were not read; unknown + note when the newest run is still active
+   anything else, or a read failure→unknown (next read re-maps); an unknown task with a thread id always carries a note
 ```
 
-The T3 thread title is `"<title> (<taskId>)"` so a launch can be found by `titleContains` when its credential is gone. A thread T3
-reports under another project, or an id not in this Bot's ledger for its current binding, is refused (`task_not_found`).
-`stop_task` calls `t3_thread_interrupt` with `clientRequestId omb-<taskId>-stop`, then re-reads.
-The ledger holds the instruction text only while no thread is known.
+The exact-title rule is the unforgeable marker: the title is `"<title> (<taskId>)"` and the task id is 64 random bits the Bot learns only
+after the launch, so a Bot-chosen title cannot collide with another task's. A thread T3 reports under another project, or an id not in
+this Bot's ledger for its current binding, is refused (`task_not_found`). A thread is "gone" only on T3's tool error `thread_not_found`.
+`stop_task` calls `t3_thread_interrupt` with `clientRequestId omb-<taskId>-stop`, then re-reads. A failed interrupt after the request
+left is reported with `outcomeUnknown: true` unless T3's own answer proves it did not run (then false); the tool result then says the
+stop may have been applied. The ledger holds the instruction text only while no thread is known.
 
 ## Invalidation rules (all keep records and tasks)
 
-Bot deleted (store `bot.deleted` change), `DELETE binding`, project missing (project list, `project_status`, `start_task`, or a
-`thread_not_found` followed by a project check), environment id change on re-pin → binding `enabled:false` with a reason. Tasks of an
+Bot deleted (store `bot.deleted` change), `DELETE binding`, project missing (only after a confirmed `t3_project_read` answer, tool error
+`invalid_request` reading exactly "The project was not found.": in `project_status`, `start_task`, `POST /check`, or after a `thread_not_found`;
+never from absence in a project list, and never for an unrecognised or transport error), environment id change on re-pin → binding
+`enabled:false` with a reason. The binding is disabled only if it is still the one that was checked (same project and revision). Tasks of an
 old or another project stay in the ledger but are not operable until the same project is bound again. Every Bot operation after that
 is refused before any T3 request (`binding_disabled`).
 
@@ -204,25 +256,72 @@ per-Bot, needs no Full access, and works on the main thread. Neither changes a B
 | 14 NativeConnect / Direct Codex | `native-connect.test.ts`, `native-antigravity.e2e.test.ts`, `direct-codex-*.test.ts` unchanged and passing |
 | 15 settings UI | not in this branch (UI agent) |
 
+Review fixes (`server/research-t3/hardening.test.ts` unless noted; 30 of its 31 tests fail against the pre-fix sources):
+
+| Finding | Test |
+| --- | --- |
+| H1 unreadable launch reply is unknown and retried with the same id | "keeps an unreadable launch reply as unknown…", "treats a reply in the wrong shape…" |
+| H1 HTTP error, persistent session error, unrecognised tool code | "is unknown for an HTTP error, a persistent unknown-session answer…" |
+| H1 definite set and pre-send failures | "is failed only for T3's own refusals…", "covers every T3 error kind in the outcomeUnknown getter" |
+| H1 interrupt | "reports an interrupt whose reply is lost as outcome-unknown…" |
+| M1 binding re-read | "refuses start_task when the binding changed during the project read…", "re-checks the binding right before the request leaves…" |
+| M2 session exposure | "makes a concurrent caller wait for the same handshake…", "shows no session before initialize…" |
+| M3 abandon / prune / cap / retry terminal | "abandons a launch of unknown outcome…", "refuses to abandon anything but…", "prunes finished tasks only…", "refuses a launch with a clear message when the ledger is full…", "makes a retry that T3 or this side refuses outright final…"; routes in `server/routes/research-t3.test.ts` |
+| M4 no substring match | "does not disable a binding for an error that merely says 'not found'", "takes only the thread_not_found code…" |
+| M5 truncated, GET without side effects | "returns truncated when the list is cut…", `service.test.ts` "lists projects… without side effects" |
+| M6/L7 status mapping and notes | "lets a finished run win over a stale waiting flag…", "adds a note to every task that has a thread id and is unknown" |
+| L1 environment-id file | "refuses, before issuing any session, when the folder has no environment id…" |
+| L2 base folder | "compares real paths, ignoring case, by whole segments"; `scripts/research-t3/cli.test.ts` "compares case-insensitively…" |
+| L3 connect lost update | "keeps a model selection saved during the OAuth exchange…", "refuses to save a credential when the access level changed…" |
+| L4 T3 text | "clips an over-long status and keeps the ledger loadable", "cannot be bricked by a status or note…" |
+| L6 no-op writes | "leaves the file alone when nothing but the poll time changed" |
+| L8 reconcile, streaming, redaction | "adopts a lost launch's thread only by the exact title…", "stops reading an oversized identity reply while it streams", "masks a bare bearer token…"; `cli.test.ts` "redactLine masks a bare bearer token" |
+| Fake T3 validates real schemas | "rejects unknown arguments, missing required ones…"; every fixture closes with no rejected call |
+
 Also: `server/routes/research-t3.test.ts` (owner scope, no secret in any body), catalog wire/bridge goldens (new profile
 `default+research-t3`, purely additive), `agents-tool-groups.test.ts`, `server/bot-box/env.test.ts`.
 
-## Unverified (fixture only)
+## What is verified against a real T3, and what is not
 
-The fixture's shapes were taken from one throwaway probe of T3 Code 0.1.16 (own base dir and port, stopped, no model run) that
-exercised OAuth, `t3_project_create/list/read`, an idle `t3_thread_launch` with a repeated `clientRequestId`, `t3_thread_list`,
-`t3_thread_read`, `t3_thread_interrupt` and the not-found errors. The connector code itself was never run against a real T3. Not
-exercised against a real T3, and only assumed or fixture-tested:
+Verified against a real T3 Code 0.1.16, in two throwaway probes (own base folder under the scratchpad, `--host 127.0.0.1`, a private
+port, started with `env -i HOME PATH T3CODE_HOME`, then stopped and deleted; the development T3 on 3773 and `~/.t3` were never touched).
+**No model run, and `t3_thread_launch` was never called with a `message`.**
 
-* A launch **with a `message`** (the status it returns, `running`/`queued` timing, real model use and cost).
-* How T3 answers an unknown MCP session after restart (assumed HTTP 404 or 400 mentioning "session"); `notifications/initialized` status.
-* `t3_thread_read` message item `type`/`createdBy` values and default ordering; paging with `afterPosition`; `maxCharsPerItem`.
-* `titleContains` semantics in `t3_thread_list`; `pendingRequestCount`/`waitingForInput` on list items vs read.
-* `capability_denied` for a read-only token on launch/interrupt; the effect of each access level on the thread's runtime mode.
-* Token expiry (30 days) and revocation behaviour (assumed 401 → `unauthorized`).
-* `orchestration_error` as an ambiguous failure (treated as unknown).
-* Same-`clientRequestId` replay after a real T3 restart (documented by the spec, not re-checked).
-* The CLI's real output of `auth session issue --token-only` beyond one probe (the last whitespace-separated token is used).
+* The connector's own code path, end to end: `ResearchT3Service.connect` ran the real `t3 auth session issue` (`execFile`, scrubbed
+  env) and the real OAuth register/approval/decision/token exchange, pinned the environment, then `check`, `projects` (`truncated:false`),
+  `bind` (workspace path = the project root), `project_status`, `list_tasks`, `listThreads`, `get_task_status`, `read_task` ran against it.
+* `<baseDir>/userdata/environment-id` holds the environment id plus a newline and equals `/.well-known/t3/environment`.
+* Real error shapes: a missing project on `t3_project_read` is a tool error `invalid_request` "The project was not found."; on
+  `t3_thread_list`/`t3_thread_launch` also `invalid_request`; a missing thread on `t3_thread_read`/`t3_thread_interrupt` is
+  `thread_not_found`. Three `t3_thread_launch` calls with a non-existent project (or no title) and no message were refused (`invalid_request`, `-32602`); nothing was created.
+* `tools/list` (67 tools). The input schemas of the 7 tools we use are saved in `testing/t3-0.1.16-tool-schemas.json`; the fake T3 validates
+  every call against them. Real T3 rejects an unknown argument ("Unknown argument ... Accepted arguments: ..."), a missing required key and
+  an out-of-range value with JSON-RPC `-32602` "Invalid parameters for tool '<name>': ...", before running anything (client kind `rejected`,
+  definite). An unknown tool is `-32602` "Tool '<name>' not found". Pagination `cursor` is an integer, `limit` ≥ 1.
+* Session loss: after killing and restarting T3 on the same base folder, the token still worked and the old `mcp-session-id` was answered
+  **HTTP 404** with JSON-RPC `-32600` "Unknown or expired MCP-Session-Id; send initialize without an MCP-Session-Id header to start a new
+  session". A call without a session id is HTTP 400, `-32600` "MCP-Session-Id header is required". The connector re-handshook, re-checked the
+  pinned environment and carried on (`project_status` after the restart).
+* `t3_thread_list`/`t3_thread_read` on the project's default thread: `createdBy:"system"`, `creationSource:"server"`, `status:"idle"`,
+  `runtimeMode:"full-access"`, `recentRuns:[]` (mapped to `accepted` with a note). `titleContains` with no match returns `[]`.
+* `t3_thread_interrupt` with exactly our arguments (`threadId`, `clientRequestId`) is accepted by the schema; on that thread (full-access)
+  with an `approval-required` token T3 answered tool error `runtime_mode_escalation_denied` "... runs in full-access/default, above this
+  caller's approval-required/default limit" (definite; `outcomeUnknown:false`).
+* Earlier probe: tool results carry `structuredContent` plus a JSON text part; `t3_thread_launch` needs `modelSelection` when the project has
+  no default model; a repeated `clientRequestId` returns the same thread; a bad token is HTTP 401.
+
+Still **unverified** (fixture only):
+
+* A launch **with a `message`**: the status it returns, timing, model use and cost; and **which runtime mode a launched thread gets when
+  `runtimeMode` is omitted**. The default thread above is `full-access`; if T3 gave a launched thread the project default and the token is
+  lower, the launch (or a later `stop_task`) would be refused with `runtime_mode_escalation_denied` and `start_task` would end `failed`.
+  If that happens, the connector must pass `runtimeMode` equal to the granted access (not `read-only`); the schema accepts it.
+* `creationSource`/`createdBy` of a thread an MCP launch creates (exact-title reconcile does not depend on them), `titleContains` on a
+  launched title, and message `type`/`createdBy` values, ordering and paging (`afterPosition`) of `t3_thread_read` with real messages.
+* The status/`recentRuns` of a launched thread after its run ends or is rolled back (idle and `rolled_back` mapping is from the schema's
+  enums, not observed).
+* `capability_denied` for a read-only token; token expiry (30 days) and revocation (assumed 401 → `unauthorized`).
+* `orchestration_error` (treated as unknown, like every code not in the definite set), and same-`clientRequestId` replay after a real T3 restart.
 
 ## Open questions and decisions to confirm
 
@@ -230,7 +329,12 @@ exercised against a real T3, and only assumed or fixture-tested:
 2. Only a turn the person's own message started may call the tool (routine, webhook, hand-off and Bot API turns are refused). Spec is silent.
 3. Rebinding to another project is refused while a launch of the current one is unknown; unbinding is always allowed.
 4. `connect`/`disconnect` refuse while a launch is unknown (to protect T3's per-session request namespace), with an explicit owner override.
-5. `t3Binary` is hand-edited in `research-t3.json` only (like NativeConnect's `binary`); no route sets it. Decide if the UI needs it.
-6. No `activity.tool.team.*` label was added for `research_t3` (no i18n key was touched in this branch); the activity feed shows the tool name.
-7. No T3 event subscription: completion is only learned by `get_task_status`. Waiting-input needs the owner in the research T3.
-8. Windows is unsupported (private-file checks are POSIX); the host is simply not created there.
+5. A retry that is refused outright after an earlier attempt of unknown outcome ends `failed` (so it stops blocking), with the earlier uncertainty
+   in the text. If the first attempt did create a thread, the Bot may start the work again and the owner then sees two threads. The abandon route
+   (owner-asserted) is the other way out; confirm this trade-off.
+6. JSON-RPC `-32602` "Invalid parameters" is treated as definite (T3 refused the arguments before running anything), in addition to the four tool codes
+   and HTTP 401/403 the review listed.
+7. `t3Binary` is hand-edited in `research-t3.json` only (like NativeConnect's `binary`); no route sets it. Decide if the UI needs it.
+8. No `activity.tool.team.*` label was added for `research_t3` (no i18n key was touched in this branch); the activity feed shows the tool name.
+9. No T3 event subscription: completion is only learned by `get_task_status`. Waiting-input needs the owner in the research T3.
+10. Windows is unsupported (private-file checks are POSIX); the host is simply not created there.

@@ -8,6 +8,8 @@ export const DEFAULT_RESEARCH_BASE_URL = `http://127.0.0.1:${DEFAULT_RESEARCH_PO
 export const MAX_TITLE = 120;
 export const MAX_INSTRUCTIONS = 20_000;
 export const MAX_TASKS = 5000;
+/** The ledger stays well below the size the loader accepts, so a full ledger is refused cleanly instead of becoming unreadable. */
+export const MAX_LEDGER_BYTES = 6_000_000;
 
 export const ACCESS_LEVELS = ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const;
 export const accessSchema = z.enum(ACCESS_LEVELS);
@@ -17,6 +19,15 @@ export const TASK_STATUSES = ["pending-launch", "accepted", "running", "waiting-
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 const text = (max: number) => z.string().min(1).max(max);
+const CONTROL = /\p{Cc}/gu;
+
+/** Text from T3 (or anyone else) made safe to persist and to show: control characters out, bounded length. */
+export function clipText(value: string, max: number): string {
+  const clean = value.replace(CONTROL, " ").trim();
+  return clean.length > max ? `${clean.slice(0, Math.max(0, max - 1))}…` : clean;
+}
+/** An identifier T3 supplied: kept only if it is a plain bounded string, never clipped into a different identifier. */
+export const T3_ID = /^[^\p{Cc}]{1,300}$/u;
 const stamp = z.number().int().nonnegative();
 
 export const modelSelectionSchema = z.strictObject({ instanceId: text(120), model: text(200) });
@@ -90,6 +101,10 @@ export const taskSchema = z.strictObject({
   createdAt: stamp,
   updatedAt: stamp,
   error: z.string().max(600).optional(),
+  /** What the owner or the status mapping wants the Bot to know about the state (e.g. an idle thread, a rolled-back run). */
+  note: z.string().max(400).optional(),
+  /** Set when the owner declared a launch of unknown outcome abandoned; the status is then failed. */
+  abandonedAt: stamp.optional(),
   /** Kept only while no thread is known, so the same launch can be repeated with the same clientRequestId. */
   pendingMessage: z.string().max(MAX_INSTRUCTIONS + 500).optional(),
 });

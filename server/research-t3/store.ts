@@ -5,7 +5,7 @@ import type { z } from "zod";
 import { writeFileAtomic } from "../atomic.ts";
 import { ResearchError } from "./errors.ts";
 import {
-  credentialsFileSchema, MAX_TASKS, settingsFileSchema, tasksFileSchema,
+  clipText, credentialsFileSchema, MAX_LEDGER_BYTES, MAX_TASKS, settingsFileSchema, taskSchema, tasksFileSchema,
   type Binding, type Connection, type Credentials, type DisabledReason, type ResearchTask, type SettingsFile, type TasksFile,
 } from "./schemas.ts";
 
@@ -124,22 +124,50 @@ export class ResearchT3Store {
   /** The row is durable before the caller touches the network, so a crash mid-launch leaves a task to reconcile, never a lost thread. */
   createTask(input: { botId: string; environmentId: string; projectId: string; sessionEpoch: string; title: string; pendingMessage: string }): ResearchTask {
     this.writable();
-    if (this.tasks.length >= MAX_TASKS) throw new ResearchError("conflict", "The research task ledger is full. The owner must clear old tasks first.");
     const id = `rt_${randomBytes(8).toString("hex")}`, at = this.now();
     const task: ResearchTask = { id, botId: input.botId, environmentId: input.environmentId, projectId: input.projectId, clientRequestId: `omb-${id}`,
       sessionEpoch: input.sessionEpoch, title: input.title, status: "pending-launch", createdAt: at, updatedAt: at, pendingMessage: input.pendingMessage };
-    this.persistTasks([...this.tasks, task]);
+    const next = [...this.tasks, task], bytes = Buffer.byteLength(JSON.stringify({ version: 1, tasks: next }));
+    if (next.length > MAX_TASKS || bytes > MAX_LEDGER_BYTES) {
+      throw new ResearchError("ledger_full", `The research task ledger is full (${this.tasks.length} tasks). The owner can free space with POST /api/research-t3/tasks/prune (finished tasks) and POST /api/research-t3/tasks/<taskId>/abandon (launches of unknown outcome).`);
+    }
+    this.persistTasks(next);
     return { ...task };
   }
 
+  /**
+   * Updates a task. Text from T3 is clipped first and the result must still satisfy the ledger schema, so no reply
+   * can leave a file the next start refuses. A patch that changes nothing writes nothing; a new lastSeenAt alone is kept in memory.
+   */
   patchTask(id: string, patch: Partial<Omit<ResearchTask, "id" | "botId" | "environmentId" | "projectId" | "clientRequestId" | "createdAt">>): ResearchTask {
     this.writable();
     const existing = this.tasks.find((task) => task.id === id);
     if (!existing) throw new ResearchError("task_not_found", "No such research task.");
-    const next: ResearchTask = { ...existing, ...patch, updatedAt: this.now() };
-    for (const key of Object.keys(next) as (keyof ResearchTask)[]) if (next[key] === undefined) delete next[key];
-    this.persistTasks(this.tasks.map((task) => task.id === id ? next : task));
-    return { ...next };
+    const cleaned = { ...patch };
+    if (cleaned.t3Status !== undefined) cleaned.t3Status = clipText(cleaned.t3Status, 60) || undefined;
+    if (cleaned.error !== undefined) cleaned.error = clipText(cleaned.error, 600) || undefined;
+    if (cleaned.note !== undefined) cleaned.note = clipText(cleaned.note, 400) || undefined;
+    const merged = { ...existing, ...cleaned } as Record<string, unknown>;
+    for (const key of Object.keys(merged)) if (merged[key] === undefined) delete merged[key];
+    const keys = new Set([...Object.keys(existing), ...Object.keys(merged)]);
+    const changed = [...keys].filter((key) => key !== "updatedAt" && key !== "lastSeenAt" && JSON.stringify((existing as Record<string, unknown>)[key]) !== JSON.stringify(merged[key]));
+    if (!changed.length) {
+      if (merged.lastSeenAt !== existing.lastSeenAt) this.tasks = this.tasks.map((task) => task.id === id ? { ...task, ...(merged.lastSeenAt === undefined ? {} : { lastSeenAt: merged.lastSeenAt as number }) } : task);
+      return { ...(this.tasks.find((task) => task.id === id) ?? existing) };
+    }
+    merged.updatedAt = this.now();
+    const parsed = taskSchema.safeParse(merged);
+    if (!parsed.success) throw new ResearchError("t3_error", "T3 sent a value the research task ledger cannot store, so the task was not updated.");
+    this.persistTasks(this.tasks.map((task) => task.id === id ? parsed.data : task));
+    return { ...parsed.data };
+  }
+
+  /** Removes ledger rows. Callers decide which: finished tasks (prune) are the only ones the owner route offers. */
+  removeTasks(ids: readonly string[]): number {
+    this.writable();
+    const drop = new Set(ids), next = this.tasks.filter((task) => !drop.has(task.id)), removed = this.tasks.length - next.length;
+    if (removed) this.persistTasks(next);
+    return removed;
   }
 
   private persistTasks(next: ResearchTask[]): void { this.ledger.save({ version: 1, tasks: next }); this.tasks = next; }

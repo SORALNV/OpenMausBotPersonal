@@ -1,10 +1,14 @@
+import { readBounded } from "./bounded.ts";
 import { scrub } from "./errors.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
 export const DEFAULT_MAX_RESPONSE_BYTES = 2_000_000;
 export const DEFAULT_TIMEOUT_MS = 20_000;
 
-export type T3ErrorKind = "timeout" | "transport" | "unauthorized" | "http" | "protocol" | "too_large" | "tool" | "unsupported" | "session";
+export type T3ErrorKind = "timeout" | "transport" | "unauthorized" | "http" | "protocol" | "too_large" | "tool" | "unsupported" | "session" | "rejected";
+
+/** T3 tool errors that prove the request was evaluated and refused, so nothing ran. Every other tool code is not trusted to mean that. */
+export const DEFINITE_TOOL_CODES: ReadonlySet<string> = new Set(["invalid_request", "capability_denied", "runtime_mode_escalation_denied", "target_required"]);
 
 /** A failure talking to T3. `kind` says whether the request may have reached it: timeout and transport may have. */
 export class T3Error extends Error {
@@ -16,8 +20,19 @@ export class T3Error extends Error {
     this.kind = kind;
     this.detail = detail;
   }
-  /** The server may have acted on the request without the caller seeing the reply. */
-  get outcomeUnknown(): boolean { return this.kind === "timeout" || this.kind === "transport" || this.kind === "too_large" || (this.kind === "http" && (this.detail.status ?? 0) >= 500); }
+  /**
+   * Whether a request that was sent may nevertheless have been acted on. This is the safe default for anything that
+   * changes state: only an authorization refusal (HTTP 401/403), a missing tool, T3 rejecting the arguments before it
+   * ran anything, or a tool error whose code says the request was refused is definite. A reply that cannot be read, an
+   * HTTP error, a session that stayed unknown after a fresh handshake and every other tool code are all unknown.
+   */
+  get outcomeUnknown(): boolean {
+    switch (this.kind) {
+      case "unauthorized": case "unsupported": case "rejected": return false;
+      case "tool": return !DEFINITE_TOOL_CODES.has(this.detail.code ?? "");
+      default: return true;
+    }
+  }
 }
 
 export interface McpClientOptions {
@@ -30,15 +45,29 @@ export interface McpClientOptions {
   onInitialized?: (client: T3McpClient) => Promise<void>;
 }
 
+export interface CallOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /** Only for the checks that run while a session is still being established (they use the session not yet shared). */
+  handshake?: boolean;
+  /** Runs synchronously right before the request is sent, after any handshake; throwing keeps it from being sent. */
+  beforeSend?: () => void;
+}
+
 export interface ToolOutcome { data: unknown; text: string }
 type Json = Record<string, unknown>;
 const record = (value: unknown): value is Json => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** Streamable-HTTP MCP client for one T3 server: reuses the session id, initialises again when T3 forgot the session. */
+/**
+ * Streamable-HTTP MCP client for one T3 server. A session id is shared with callers only after the handshake is
+ * complete: initialize, notifications/initialized and the caller's own check (the environment pin) have all succeeded.
+ * Callers that arrive while a handshake runs wait for that same handshake.
+ */
 export class T3McpClient {
-  private sessionId: string | undefined;
+  private ready: string | undefined;
+  private pending: string | undefined;
   private id = 0;
-  private starting: Promise<void> | undefined;
+  private starting: Promise<string> | undefined;
   private readonly doFetch: typeof fetch;
   private readonly options: McpClientOptions;
 
@@ -47,28 +76,30 @@ export class T3McpClient {
     this.doFetch = options.fetch ?? globalThis.fetch;
   }
 
-  hasSession(): boolean { return this.sessionId !== undefined; }
-  dropSession(): void { this.sessionId = undefined; }
+  hasSession(): boolean { return this.ready !== undefined; }
+  dropSession(): void { this.ready = undefined; this.pending = undefined; }
 
   private clean(text: string): string { return scrub(text, [this.options.token]); }
 
-  private async post(body: Json, opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ status: number; headers: Headers; message: unknown }> {
+  private async post(body: Json, session: string | undefined, opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ status: number; headers: Headers; message: unknown }> {
     const signal = AbortSignal.any([AbortSignal.timeout(opts.timeoutMs ?? this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS), ...(opts.signal ? [opts.signal] : [])]);
     const headers: Record<string, string> = {
       authorization: `Bearer ${this.options.token}`, "content-type": "application/json", accept: "application/json, text/event-stream",
       "mcp-protocol-version": MCP_PROTOCOL_VERSION,
     };
-    if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
+    if (session) headers["mcp-session-id"] = session;
     let response: Response;
     try {
       response = await this.doFetch(`${this.options.baseUrl}/mcp`, { method: "POST", headers, body: JSON.stringify(body), signal, redirect: "error" });
     } catch (error) {
       throw this.transportFailure(error, signal);
     }
-    const sid = response.headers.get("mcp-session-id");
-    if (sid) this.sessionId = sid;
     let raw: string;
-    try { raw = await this.readCapped(response); } catch (error) {
+    try {
+      const read = await readBounded(response, this.options.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES);
+      if ("tooLarge" in read) throw new T3Error("too_large", "T3's reply was larger than the allowed size.");
+      raw = read.text;
+    } catch (error) {
       if (error instanceof T3Error) throw error;
       throw this.transportFailure(error, signal);
     }
@@ -86,23 +117,6 @@ export class T3McpClient {
     return new T3Error("transport", this.clean(`Could not reach T3: ${error instanceof Error ? error.message : "network error"}`));
   }
 
-  private async readCapped(response: Response): Promise<string> {
-    const max = this.options.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
-    const length = Number(response.headers.get("content-length") ?? 0);
-    if (length > max) { void response.body?.cancel().catch(() => {}); throw new T3Error("too_large", "T3's reply was larger than the allowed size."); }
-    if (!response.body) return "";
-    const reader = response.body.getReader(), chunks: Uint8Array[] = [];
-    let bytes = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > max) { void reader.cancel().catch(() => {}); throw new T3Error("too_large", "T3's reply was larger than the allowed size."); }
-      chunks.push(value);
-    }
-    return Buffer.concat(chunks).toString("utf8");
-  }
-
   private parse(raw: string, contentType: string, id: unknown): unknown {
     if (!raw.trim()) return undefined;
     try {
@@ -114,39 +128,52 @@ export class T3McpClient {
     } catch { throw new T3Error("protocol", "T3 sent a reply that is not valid JSON."); }
   }
 
-  async initialize(opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<void> {
-    this.sessionId = undefined;
-    const init = await this.post({ jsonrpc: "2.0", id: ++this.id, method: "initialize",
-      params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "openmausbot-research", version: "1" } } }, opts);
-    if (!record(init.message) || !record(init.message.result)) throw new T3Error("protocol", "T3 did not accept the MCP handshake.");
-    if (!this.sessionId) throw new T3Error("protocol", "T3 did not open an MCP session.");
-    await this.post({ jsonrpc: "2.0", method: "notifications/initialized" }, opts);
-    await this.options.onInitialized?.(this);
+  /** The whole handshake. The session id stays private (`pending`) until every step has succeeded. */
+  private async handshake(opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<string> {
+    try {
+      const init = await this.post({ jsonrpc: "2.0", id: ++this.id, method: "initialize",
+        params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "openmausbot-research", version: "1" } } }, undefined, opts);
+      if (!record(init.message) || !record(init.message.result)) throw new T3Error("protocol", "T3 did not accept the MCP handshake.");
+      const session = init.headers.get("mcp-session-id");
+      if (!session) throw new T3Error("protocol", "T3 did not open an MCP session.");
+      this.pending = session;
+      await this.post({ jsonrpc: "2.0", method: "notifications/initialized" }, session, opts);
+      await this.options.onInitialized?.(this);
+      this.ready = session;
+      return session;
+    } finally { this.pending = undefined; }
   }
 
-  private async ensureSession(opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<void> {
-    if (this.sessionId) return;
-    this.starting ??= this.initialize(opts).finally(() => { this.starting = undefined; });
-    await this.starting;
+  private ensureSession(opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<string> {
+    if (this.ready) return Promise.resolve(this.ready);
+    this.starting ??= this.handshake(opts).finally(() => { this.starting = undefined; });
+    return this.starting;
+  }
+
+  /** Starts a fresh session, forgetting the current one. */
+  async initialize(opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<void> {
+    this.ready = undefined;
+    await this.ensureSession(opts);
   }
 
   /** One JSON-RPC request. A request T3 answers as an unknown session did not run, so it is repeated once on a fresh session. */
-  async request(method: string, params: Json, opts: { timeoutMs?: number; signal?: AbortSignal; handshake?: boolean } = {}): Promise<unknown> {
-    if (opts.handshake !== true) await this.ensureSession(opts);
+  async request(method: string, params: Json, opts: CallOptions = {}): Promise<unknown> {
     for (let attempt = 0; ; attempt += 1) {
+      const session = opts.handshake === true ? this.pending : await this.ensureSession(opts);
       try {
-        const { message } = await this.post({ jsonrpc: "2.0", id: ++this.id, method, params }, opts);
+        opts.beforeSend?.();
+        const { message } = await this.post({ jsonrpc: "2.0", id: ++this.id, method, params }, session, opts);
         if (!record(message)) throw new T3Error("protocol", "T3 sent an empty reply.");
         if (record(message.error)) {
           const code = typeof message.error.code === "number" ? message.error.code : undefined, text = String(message.error.message ?? "");
           if (code === -32601 || /unknown tool|tool .*not found|method not found/iu.test(text)) throw new T3Error("unsupported", this.clean(`This T3 version does not support that: ${text}`), { code: String(code ?? "") });
+          if (code === -32602 && /^Invalid parameters for tool/iu.test(text)) throw new T3Error("rejected", this.clean(`T3 rejected the arguments: ${text}`), { code: String(code) });
           throw new T3Error("protocol", this.clean(`T3 rejected the request: ${text}`), { code: String(code ?? "") });
         }
         return message.result;
       } catch (error) {
         if (error instanceof T3Error && error.kind === "session" && attempt === 0 && opts.handshake !== true) {
-          this.sessionId = undefined;
-          await this.ensureSession(opts);
+          if (this.ready === session) this.ready = undefined;
           continue;
         }
         throw error;
@@ -154,7 +181,7 @@ export class T3McpClient {
     }
   }
 
-  async callTool(name: string, args: Json, opts: { timeoutMs?: number; signal?: AbortSignal; handshake?: boolean } = {}): Promise<ToolOutcome> {
+  async callTool(name: string, args: Json, opts: CallOptions = {}): Promise<ToolOutcome> {
     const result = await this.request("tools/call", { name, arguments: args }, opts);
     if (!record(result)) throw new T3Error("protocol", "T3 sent a tool result in an unknown shape.");
     const content = Array.isArray(result.content) ? result.content : [];

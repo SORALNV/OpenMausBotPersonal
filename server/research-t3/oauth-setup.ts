@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { readBounded } from "./bounded.ts";
 import { ResearchError, scrub } from "./errors.ts";
 import type { AccessLevel } from "./schemas.ts";
 
@@ -38,9 +39,11 @@ export async function runMcpOAuth(input: { baseUrl: string; approverToken: strin
     let response: Response, text: string;
     try {
       response = await doFetch(`${input.baseUrl}${path}`, { method: "POST", ...init, signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
-      text = await response.text();
-    } catch { return fail(what); }
-    if (text.length > 200_000 || !response.ok) return fail(`${what} (HTTP ${response.status})`);
+      const read = await readBounded(response, 200_000);
+      if ("tooLarge" in read) return fail(`${what} (reply too large)`);
+      text = read.text;
+    } catch (error) { if (error instanceof ResearchError) throw error; return fail(what); }
+    if (!response.ok) return fail(`${what} (HTTP ${response.status})`);
     try { const parsed = JSON.parse(text) as unknown; if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>; } catch { /* below */ }
     return fail(what);
   };
