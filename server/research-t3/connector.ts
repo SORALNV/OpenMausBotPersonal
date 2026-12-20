@@ -225,6 +225,7 @@ export class ResearchConnector {
     const result = await this.tool("t3_thread_launch", {
       title: `${task.title} (${task.id})`, message, projectId: task.projectId, clientRequestId: task.clientRequestId,
       ...(modelSelection ? { modelSelection } : {}), generateTitle: false,
+      ...(target.credentials.access === "read-only" ? {} : { runtimeMode: target.credentials.access }),
     }, launchSchema, { timeoutMs: this.deps.timeouts?.launch ?? 30_000, mutating: true, ...(hooks.beforeSend ? { beforeSend: hooks.beforeSend } : {}) });
     return { threadId: result.threadId, projectId: result.projectId, title: task.title, status: result.status || "queued", waitingForInput: false, pendingRequestCount: 0 };
   }

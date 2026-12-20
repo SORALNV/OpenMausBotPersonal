@@ -184,7 +184,7 @@ describe("tasks", () => {
     expect(launch.projectId).toBe("proj-1");
     expect(launch.message).toBe("Run the benchmark and summarize.");
     expect(String(launch.title)).toContain(task.taskId);
-    expect(Object.keys(launch).sort()).toEqual(["clientRequestId", "generateTitle", "message", "projectId", "title"]);
+    expect(Object.keys(launch).sort()).toEqual(["clientRequestId", "generateTitle", "message", "projectId", "runtimeMode", "title"]);
     expect(f.fake.threadsIn("proj-1")[0]!.status).toBe("running");
   });
 

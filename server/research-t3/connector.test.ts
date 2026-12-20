@@ -167,12 +167,13 @@ describe("the connector", () => {
     expect(f.fake.calls.filter((call) => call.tool === "t3_thread_list").every((call) => call.args.projectId === "proj-1" && call.args.allProjects === undefined)).toBe(true);
   });
 
-  it("sends the launch only with the fields the integration owns, plus the configured model", async () => {
+  it("sends the launch only with the fields the integration owns, the configured model and the granted access as its runtime mode", async () => {
     const f = await setup();
     f.host.service.configure({ modelSelection: { instanceId: "codex", model: "gpt-x" } });
     await f.host.service.startTask("bot-a", { title: "t", instructions: "go" });
     expect(f.fake.launches()[0]!.args.modelSelection).toEqual({ instanceId: "codex", model: "gpt-x" });
-    for (const forbidden of ["runtimeMode", "environmentId", "workspaceStrategy", "scratch", "interactionMode", "attachments"]) expect(f.fake.launches()[0]!.args).not.toHaveProperty(forbidden);
+    expect(f.fake.launches()[0]!.args.runtimeMode).toBe("approval-required");
+    for (const forbidden of ["environmentId", "workspaceStrategy", "scratch", "interactionMode", "attachments"]) expect(f.fake.launches()[0]!.args).not.toHaveProperty(forbidden);
   });
 
   it("maps every documented T3 thread status", () => {
