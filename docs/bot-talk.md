@@ -12,10 +12,11 @@ The switch is `botTalkRoomOnly()` in `server/bot-talk-gate.ts`; every other buil
 | `start_thread` with another bot's id | Refused. A bot's own thread is unchanged. |
 | `post_to_room` into any other room | Refused; `ALL` is allowed. |
 | A bot's `@mention` in another room | No longer starts the mentioned bot's turn. A person's own `@mention` still does. |
+| `room_plan` in another room | Refused, and the room's plan is left out of the prompt: the plan is shared by every bot in the room. |
 | A bot at another place (bot link) | Refused. |
 
 A bot never gets a thread of its own on a teammate: the room is the only record of bot talk.
 
 ## Check
 
-`server/bot-talk-gate.test.ts` covers the rules; `server/bot-talk-room.test.ts` drives them against a fixture server.
+`server/bot-talk-gate.test.ts` covers the rules; `server/bot-talk-room.test.ts` drives them against a fixture server. `server/room-roots.e2e.test.ts` (the Personal build cases) shows a bot's `@mention` chain running in `ALL` and starting nobody elsewhere, and `server/routes/room-plan.test.ts` covers the plan refusal.
