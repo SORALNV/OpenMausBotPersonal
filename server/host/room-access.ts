@@ -1,5 +1,6 @@
 import { groupCanSpeak, groupCrossSection, groupMemberPermissions } from "../../shared/group-permissions.ts";
 import { sameAudience } from "../bot-visibility.ts";
+import { botTalkRoomOnly } from "../bot-talk-gate.ts";
 import { isLinkedId } from "../bot-link/protocol.ts";
 import type { HandoffView, RoomAddress } from "../coordinator.ts";
 import { departmentReachStated, departmentWallRefusal, hasTeamAuthority, peerAllowed, reachRefusal, teamRuleRefusal, type LookedAfterBy } from "../peer-roster.ts";
@@ -33,6 +34,9 @@ export type RoomTalksVerdict =
 
 const NOT_A_MEMBER = "The addressed agent isn't a member of this room; work sent to it again goes to it directly, in a thread of its own";
 const LEFT_THE_ROOM = "The addressed agent is no longer a member of this room, so its room job stopped; work sent to it again goes to it directly, in a thread of its own";
+// A Personal build never opens a thread of its own for a bot outside the room.
+const notAMember = () => botTalkRoomOnly() ? "The addressed agent isn't a member of this room, so it cannot be reached by a bot" : NOT_A_MEMBER;
+const leftTheRoom = () => botTalkRoomOnly() ? "The addressed agent is no longer a member of this room, so its room job stopped" : LEFT_THE_ROOM;
 
 export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy, namedByPerson, personalReach }: RoomAccessDeps) {
   // Security: the department rule limits a bot's own hand-offs, except to a fellow member of a room people put them both in.
@@ -66,12 +70,12 @@ export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy,
     if (!node.groupId && !store.taskByThread(bot.id, node.threadId)) return "Destination bot task no longer exists";
     if (group && parent && privateTo(parent.threadId)) return PRIVATE_CHAT_ROOM_WRITE;
     if (group && roomSetupPending(group)) return "Destination room setup is unfinished";
-    if (group && !group.memberIds.includes(bot.id)) return NOT_A_MEMBER;
+    if (group && !group.memberIds.includes(bot.id)) return notAMember();
     if (group && !groupCanSpeak(group, bot.id)) return "Speaking is disabled for this room member";
     // A room job in a thread of its own still answers to its room: a member who left it stops.
     const laneThread = laneRoomThread(node);
     const laneRoom = laneThread ? store.groupByThread(laneThread) : undefined;
-    if (laneRoom && !laneRoom.dm && !laneRoom.memberIds.includes(bot.id)) return LEFT_THE_ROOM;
+    if (laneRoom && !laneRoom.dm && !laneRoom.memberIds.includes(bot.id)) return leftTheRoom();
     // Every reader matters: the sender's grant never gives a specialist another team's transcript.
     const outsideSection = (room: GroupRecord, speaker: BotRecord) => room.memberIds.some(id => {
       const member = store.bot(id);
@@ -112,6 +116,8 @@ export function createRoomAccess({ store, privateTo = () => null, lookedAfterBy,
     const bot = store.bot(node.botId);
     if (!group || group.dm || !bot || bot.hidden || group.memberIds.includes(bot.id)) return node;
     if ((parent && privateTo(parent.threadId)) || roomSetupPending(group)) return node;
+    // A bot outside the ALL room is not reached by a thread of its own: the call is refused as a non-member's.
+    if (botTalkRoomOnly()) return node;
     return { botId: bot.id, threadId: bot.threadId };
   }
 
