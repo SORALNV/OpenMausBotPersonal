@@ -46,6 +46,9 @@ const EN_ALLOWED: Record<string, string> = {
   "boatSignIn.button": "the owner's wording for signing in with a person's own Boat account",
   "boatSignIn.signedInAs": "names the person's own Boat account, as the key row does",
   "boatSignIn.signedIn": "names the person's own Boat account, as the key row does",
+  "researchT3.title": "the Personal fork's Research T3 settings name the T3 Code app it connects to",
+  "researchT3.intro": "the Personal fork's Research T3 settings name the T3 Code app it connects to",
+  "researchT3.error.unsupported": "the Personal fork's Research T3 settings name the T3 Code app it connects to",
 };
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -70,6 +73,17 @@ const ALLOWED: ReadonlyArray<{ file: string; snippet?: string; why: string }> = 
   { file: "server/native-omp-local.ts", why: "the Personal fork's OhMyPi management copy" },
   { file: "server/native-omp-service.ts", why: "the Personal fork's OhMyPi service copy" },
   { file: "server/native-omp-sessions.ts", why: "the Personal fork's OhMyPi session router copy" },
+  { file: "server/drivers/agents-research-t3-tool.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/connector.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/host.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/mcp-client.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/oauth-setup.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/schemas.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/service.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/store.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/routes/research-t3.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "src/components/bot-settings/sections.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/index.ts", snippet: "Research T3", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
 ];
 
 function* sources(dir: string): Generator<string> {

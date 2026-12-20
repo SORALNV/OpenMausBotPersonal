@@ -21,7 +21,7 @@ export type PageId =
 export const SIMPLE_PAGES = ["settings", "apps", "routines", "threads", "memory", "skills", "folder"] as const satisfies readonly PageId[];
 export type SimplePageId = (typeof SIMPLE_PAGES)[number];
 
-export const SETTING_POPUPS = ["instructions", "model", "voice", "memory", "skills", "folder", "where", "apps", "vault", "access", "check-work", "connect"] as const;
+export const SETTING_POPUPS = ["instructions", "model", "voice", "memory", "skills", "folder", "where", "apps", "vault", "research-t3", "access", "check-work", "connect"] as const;
 export type SettingPopupId = (typeof SETTING_POPUPS)[number];
 
 export function isSimplePage(page: PageId): page is SimplePageId {
@@ -89,6 +89,7 @@ const SECTION_TARGET: Record<BotSettingsSection, PanelTarget> = {
   voice: { tab: "details", page: "settings", anchor: "model", popup: "voice" },
   visibility: { tab: "details", page: "settings", anchor: "approval", popup: "access" },
   vault: { tab: "details", page: "settings", anchor: "computer", popup: "vault" },
+  researchT3: { tab: "details", page: "settings", anchor: "computer", popup: "research-t3" },
   history: { tab: "details" },
   usage: { tab: "details" },
 };

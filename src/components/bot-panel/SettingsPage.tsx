@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { AppWindow, Archive, AudioLines, Bell, CircleCheck, ExternalLink, FileText, LockKeyhole, Monitor, Plug, ShieldCheck, Slack, Sparkles, Trash2 } from "lucide-react";
+import { AppWindow, Archive, AudioLines, Bell, CircleCheck, ExternalLink, FileText, FlaskConical, LockKeyhole, Monitor, Plug, ShieldCheck, Slack, Sparkles, Trash2 } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { simpleApprovalName } from "@/lib/approval-mode-options";
@@ -26,6 +26,7 @@ import { SoulField } from "../SoulField";
 import { BotApiCard } from "../bot-settings/BotApiCard";
 import { CheckWorkSetting } from "../bot-settings/CheckWorkSetting";
 import { PackageProvenance } from "../bot-settings/PackageProvenance";
+import { ResearchT3Section, useShowsResearchT3 } from "../bot-settings/ResearchT3Section";
 import { REPLY_STYLE_LABELS } from "../bot-settings/ReplyStyleField";
 import { useChoosesVisibility, VisibilitySection } from "../bot-settings/VisibilitySection";
 import { useShowsBotVault, VaultSettings } from "../VaultSettings";
@@ -71,6 +72,7 @@ export function SettingsPage({ bot, derived, renderPage, popup = null, onPopup }
   const openComputer = useOpenComputer(bot);
   const places = usePlaceChoices(bot);
   const showsVault = useShowsBotVault();
+  const showsResearchT3 = useShowsResearchT3();
   const [jobDraft, setJobDraft] = useState<string | null>(null);
   const { patch, approvalMode, engine } = derived;
   const name = bot.name;
@@ -203,6 +205,8 @@ export function SettingsPage({ bot, derived, renderPage, popup = null, onPopup }
         };
       case "vault":
         return { title: t("botSettings.sections.vault"), body: <VaultSettings key={bot.id} botId={bot.id} /> };
+      case "research-t3":
+        return { title: t("researchT3.title"), body: <ResearchT3Section bot={bot} /> };
       case "where":
         return { title: t("computer.simple.whereWorks", { name }), body: <WherePage bot={bot} derived={derived} /> };
       case "apps":
@@ -306,6 +310,7 @@ export function SettingsPage({ bot, derived, renderPage, popup = null, onPopup }
           onClick={() => open("apps")}
         />
         {showsVault && <NavRow data-panel-row="vault" icon={LockKeyhole} title={t("botSettings.sections.vault")} onClick={() => open("vault")} />}
+        {showsResearchT3 && <NavRow data-panel-row="research-t3" icon={FlaskConical} title={t("researchT3.title")} onClick={() => open("research-t3")} />}
       </SettingsGroup>
 
       <SettingsGroup label={t("botPanel.group.permissions")} anchor="approval">

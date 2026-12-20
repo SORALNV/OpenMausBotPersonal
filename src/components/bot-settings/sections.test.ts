@@ -33,6 +33,11 @@ describe("bot settings search", () => {
     for (const query of ["password", "API key", "secret", "cofre", "senha"]) expect(found(query), query).toContain("vault");
   });
 
+  it("finds Research T3 by its name and what it does", () => {
+    for (const query of ["research t3", "research", "t3", "coding"]) expect(found(query), query).toContain("researchT3");
+    expect(found("composio")).not.toContain("researchT3");
+  });
+
   it("keeps the English keywords and shows everything for an empty search", () => {
     expect(found("composio")).toEqual(["access"]);
     expect(found("")).toHaveLength(BOT_SECTIONS.length);

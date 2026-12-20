@@ -23,6 +23,7 @@ import { HistorySection } from "./bot-settings/HistorySection";
 import { UsageSection } from "./bot-settings/UsageSection";
 import { useShowsBotVault, VaultSettings } from "./VaultSettings";
 import { VisibilitySection } from "./bot-settings/VisibilitySection";
+import { ResearchT3Section, useShowsResearchT3 } from "./bot-settings/ResearchT3Section";
 import { t } from "@/lib/i18n";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { BotPanel } from "./bot-panel/PanelShell";
@@ -61,10 +62,12 @@ export function BotSettingsDialog({ bot, overlay = false }: {
   const ownerOrAdmin = useOwnerOrAdmin();
   const teamName = useTeamName();
   const showsVault = useShowsBotVault();
+  const showsResearchT3 = useShowsResearchT3();
   const sections = BOT_SECTIONS
     .filter((entry) => entry.id !== "slack" || slackUrl !== null)
     .filter((entry) => entry.id !== "visibility" || (!window.ogb && ownerOrAdmin === true && !teamName))
-    .filter((entry) => entry.id !== "vault" || showsVault);
+    .filter((entry) => entry.id !== "vault" || showsVault)
+    .filter((entry) => entry.id !== "researchT3" || showsResearchT3);
   // Connected apps load only once the person searches; their names find the Access section.
   const searchApps = useBotApps(bot, q !== "");
   const appNames = searchApps.apps.flatMap((app) => [app.label, app.slug]);
@@ -160,6 +163,8 @@ export function BotSettingsDialog({ bot, overlay = false }: {
         return <AccessSection bot={bot} derived={derived} />;
       case "vault":
         return <VaultSettings key={bot.id} botId={bot.id} />;
+      case "researchT3":
+        return <ResearchT3Section bot={bot} />;
       case "model":
         return <ModelSection bot={bot} />;
       case "permissions":
