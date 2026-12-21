@@ -61,6 +61,18 @@ No main merge, push, production install/deploy, launchd registration, developmen
 
 For an app-only rollback, restore the previously saved Personal app using the existing Personal runtime/update mechanism and keep both OpenMausBot data and Research T3 data in place. An app rollback does not stop a T3 Thread. Stop/cancel, untrack, app rollback and Research T3 service rollback are separate actions; no production launchd service currently exists to roll back.
 
+## One-scenario isolated live attempt (2026-12-21)
+
+This was the single specifically authorized Phase 2 live scenario. A temporary T3 0.1.16 server ran on `127.0.0.1:3774` with a new temporary base directory and generated Environment ID `96079907-08ed-48fd-bb3c-38bee305b237`. An empty verification Project was created there. The isolated OpenMausBot host completed OAuth connection, pinned that Environment ID, bound the verification Bot to the Project at `approval-required`, and started its lightweight poller.
+
+The one `start_task` dispatch was rejected by T3 with: `Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.` The OMB ledger recorded a definite `failed` result with no T3 Thread. The official T3 CLI showed zero Threads in the verification Project. No provider/model turn ran, no `t3_thread_send` was called, and no completion notification was emitted. In particular, no model was selected after this failure and the operation was not retried. The temporary T3 process was stopped and its base directory and fixture data were removed.
+
+The development T3 on port 3773 was not a connector or CLI target; its listener PID remained `41699` before and after the attempt. No project/thread operation was sent to it. Its object inventory was not queried, consistent with the no-touch restriction, so this is a process/target non-interference check rather than a direct before/after inventory comparison.
+
+One T3 identity-response field was unexpected: `serverInstallation.baseDir` reported `/Users/sora/.t3` even though the server process was explicitly started with the temporary base directory, its generated Environment ID was in that directory, and the Research Connector read the temporary Project on port 3774. This appears to be installation metadata, but its meaning was not verified. Treat it as an open isolation question and resolve it before relying on T3 launcher metadata as proof of active data-directory separation.
+
+The accepted asynchronous receipt, running-to-complete poll transition, main-conversation completion notice, same-Thread follow-up, notification dedupe after a real completion, two-run T3 history, and result-message parsing remain unverified in this live attempt. A new real attempt would need a fresh approval because this scenario stopped at the first T3 launch error.
+
 ## Phase 3 handoff
 
 Phase 3 can use the existing `ResearchConnector`, `ResearchT3Store`, task ledger and admin UI boundaries. Before adding event subscriptions, re-probe MCP capabilities and schemas on the target T3 version. Treat the 0.1.16 polling result as the current contract, not a promise for future versions. Multi-harness context transfer, durable handoff records, compute adapters, GPU/job monitoring and cost controls are not implemented here. Approval remains a notice plus owner action in the Research T3 UI unless a future official API provides a verified owner-authenticated, one-time, race-safe operation.
