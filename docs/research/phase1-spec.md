@@ -1,144 +1,79 @@
-# Research T3 integration — Phase 1 spec
+# Research T3 integration — Phase 1 contract
 
-Status: design contract for Phase 1. Implementation notes and the API as built live in `docs/research/handoff.md`.
+Status: current branch implementation contract (`feat/research-t3-phase1`). The final focused validation and known limitations are recorded in [phase1-final-validation.md](phase1-final-validation.md). This document supersedes earlier Phase 1 notes where they describe automatic unknown-task retries or use one access field for both OAuth and thread runtime modes.
 
-## Goal
+## Scope
 
-One OpenMausBot Personal research Bot is bound to one Project of a dedicated, isolated research T3 Code server.
-Ordinary conversation stays in OpenMausBot (model, persona, memory, tools). Only real work is delegated to T3 as a
-thread inside the bound Project, asynchronously; the Bot checks status and results later by task id.
+One OpenMausBot Personal research Bot is bound to one Project on an independently configured Research T3 Code server. Normal conversation stays in OpenMausBot. The `research_t3` tool delegates work asynchronously, then reads status and results by the OpenMausBot task id.
 
-Phase 1 does not include: T3 event subscription or auto completion notices, a T3 thread detail UI, harness-to-harness
-context handoff, rate-limit model switching, SSH/Colab/Vast/RunPod, GPU monitoring, experiment budgets, research
-memory, report generation. Keep the boundaries those need; add no dummy code for them.
+Phase 1 does not implement event subscriptions, automatic completion notices, harness-to-harness context transfer, SSH/Colab/Vast/RunPod, GPU monitoring, budgets, research memory or reporting.
 
-## What T3 Code 0.1.16 offers (verified against an isolated probe instance)
+## T3 contract and permission layers
 
-- Interface: official MCP, `POST http://127.0.0.1:<port>/mcp`, streamable HTTP with JSON responses,
-  `Authorization: Bearer <mcp token>`, protocol `2025-06-18`: `initialize` → `notifications/initialized` → reuse the
-  `mcp-session-id` response header. Requests carrying an `Origin` header get 403 (server-side fetch is fine).
-  Sessions are in memory: after a T3 restart, `initialize` again.
-- The `/mcp` token is not a CLI session token. It comes from an OAuth 2.1 authorization-code + PKCE flow on the same
-  origin, which a script can run headless with a CLI-issued session as approver:
-  1. `t3 auth session issue --base-dir <research base dir> --ttl <short> --label <label> --token-only` (run with a
-     scrubbed environment, see Isolation) gives an approver bearer.
-  2. `POST /oauth/mcp/register` `{client_name, redirect_uris:["http://127.0.0.1:9/cb"], token_endpoint_auth_method:"none"}` → `client_id`.
-  3. `POST /oauth/mcp/approval` (Bearer approver) `{response_type:"code", client_id, redirect_uri, code_challenge, code_challenge_method:"S256", state, resource:"<origin>/mcp"}` → `{csrfToken}`.
-  4. `POST /oauth/mcp/decision` (Bearer approver) `{authorization:{…same…}, decision:{_tag:"browser-session", access:"<level>", csrfToken}}` → `{redirectTo}` carrying `code` (60 s).
-  5. `POST /oauth/mcp/token` (form) `grant_type=authorization_code&code&redirect_uri&client_id&code_verifier&resource` → `{access_token, expires_in:2592000}`.
-  Access levels: `read-only`, `approval-required`, `auto-accept-edits`, `auto`, `full-access`. The level is fixed per
-  token and caps the runtime mode of every thread it launches. No refresh grant: re-run the flow before expiry.
-- Tools used (all accept optional `environmentId`; omit it, the base URL already selects the environment):
-  `t3_environment_read`, `t3_project_list`, `t3_project_read`, `t3_thread_launch`, `t3_thread_list`, `t3_thread_read`,
-  `t3_thread_interrupt`. Not used in Phase 1: `t3_thread_wait` (would hold a call open), `t3_project_create` (Phase 2+),
-  `t3_thread_send`, `t3_thread_force_stop`, `t3_pending_request`. Read the real schemas from `tools/list` and from the
-  fixture; do not guess.
-- `clientRequestId` on `t3_thread_launch`/`t3_thread_interrupt`: scoped per OAuth session; the same id and session
-  returns the same thread (also after a T3 restart). A new OAuth session resets the namespace. `t3_thread_list` has no
-  `clientRequestId` filter in 0.1.16. Therefore: keep and reuse one long-lived token; never re-authorize while a launch is
-  of unknown outcome.
-- Thread statuses: `idle, preparing, queued, starting, running, waiting, completed, interrupted, failed, cancelled, rolled_back`;
-  thread items carry `waitingForInput`, `pendingRequestCount`.
-- Errors: result `isError:true`, `content[0].text` JSON `{_tag:"OrchestratorMcpFailure", code, message}`; codes seen:
-  `invalid_request, orchestration_error, target_required, capability_denied, runtime_mode_escalation_denied`.
-- T3 has no per-project token scope. Project and thread restrictions are enforced by OpenMausBot (below).
-- `t3 mcp url` is documented but absent in 0.1.16. Docs run ahead of the installed version; always state unsupported features.
+The integration uses T3 Code's official MCP over Streamable HTTP. It confirms the pinned environment id at setup and when each MCP session is initialized. Project and Thread operations use stable IDs. The real T3 Code 0.1.16 tool schema captured in `server/research-t3/testing/t3-0.1.16-tool-schemas.json` supports `approval-required`, `auto-accept-edits`, `auto`, and `full-access` for `t3_thread_launch.runtimeMode`.
 
-## Isolation (hard rules)
+There are separate permission layers:
 
-- The development T3 listens on `*:3773` with `~/.t3`. Research T3: base dir `~/.t3-research`, host `127.0.0.1`, port `3774`
-  (configurable, validated), its own `environment-id`, db, secrets, logs. Never stop/modify/query the dev T3.
-- The connector accepts only a loopback host, rejects port 3773, and pins the research server's `environmentId` (from
-  `GET /.well-known/t3/environment`, confirmed by `t3_environment_read`) at setup. Every call re-checks the pinned id at
-  session start; a mismatch refuses everything. There is no fallback URL anywhere. A failed research server yields an
-  explicit error and nothing else.
-- The `t3` CLI is run only for `auth session issue`, always with `--base-dir <research dir>` and a scrubbed environment
-  (`env -i` plus explicit `HOME`, `PATH`, `T3CODE_HOME=<research dir>`): the Mac thread environment exports
-  `T3CODE_HOME=~/.t3`, `T3CODE_LAN`, `T3CODE_THREAD_ID`, which must never leak in.
-- Do not use `t3 service install`, `t3 up`, `t3 connect`, or register the research server with T3 Connect/relay.
-- Data separation is not credential or OS separation: provider CLIs (claude, codex) use `$HOME` config and the same OS
-  user. Say this in the handoff doc; do not claim more.
-- launchd: hand-written plist, label `com.sora.t3code.research` (the dev service is `com.t3tools.t3code.service`).
+1. OpenMausBot's owner scope protects integration setup and per-Bot binding changes. Its Bot-facing tool has no runtime-mode, project, environment, URL, token or binary argument.
+2. The Research T3 OAuth grant is a connector-wide ceiling. `read-only` is an OAuth access choice, not a thread runtime mode. Changing the saved ceiling requires a new OAuth connection.
+3. Each Bot binding stores one T3 runtime mode. It defaults to `approval-required` and is changed only by an owner/admin through Bot settings.
+4. T3 Code and the selected harness/provider still enforce their own permissions, auth scopes, policies and approvals. The integration does not claim to override them.
 
-## OpenMausBot design
+At launch, OpenMausBot uses the least permissive of the Bot's selected runtime mode, the issued OAuth grant and the currently saved OAuth ceiling. A read-only grant refuses task creation. A stricter connection change applies immediately; a more permissive change does not grant more access until the owner reconnects. T3 can still refuse a requested mode. The effective OpenMausBot launch mode and, when T3 returns it, T3's reported runtime mode are recorded separately in the task ledger.
 
-Personal-only (`process.env.OMB_PERSONAL_BUILD === "1"`); builds without it are unchanged. New code lives in new modules
-(`server/research-t3/`, `server/routes/research-t3.ts`, `server/drivers/agents-research-t3-tool.ts`, UI under
-`src/components/bot-settings/`), not in the listed large files; `server/index.ts` gets only registration lines and
-`scripts/testing/file-size-ratchet.test.ts` listed sizes may only go down.
+Official references: [T3 permission modes](https://t3.codes/docs/permission-modes), [T3 outside agents](https://t3.codes/docs/outside-agents), and the [T3 auth contract](https://github.com/pingdotgg/t3code/blob/main/packages/contracts/src/auth.ts).
 
-### Persistence (private files in the data dir, 0600, atomic writes, owner-checked like `server/native-connect.ts`)
+## Persistence and migration
 
-- `research-t3.json`: connection (`baseUrl`, pinned `environmentId`, `access` level, `createdAt`) and bindings.
-- `research-t3-credentials.json`: the MCP access token and expiry (never returned by any route, never logged, never
-  given to a model; scrub it from any error text).
-- `research-t3-tasks.json`: the task ledger.
+Private files are owner-only and atomically written in the OpenMausBot data directory:
 
-```ts
-ResearchBinding { botId; environmentId; projectId; workspacePath /* realpath of T3 project root */; enabled; createdAt; updatedAt; revision }
-ResearchTask {
-  id /* OMB task id, rt_… */; botId; environmentId; projectId; t3ThreadId?: string; clientRequestId; title;
-  status: "pending-launch" | "accepted" | "running" | "waiting-input" | "completed" | "failed" | "stopped" | "unknown";
-  t3Status?: string; lastSeenAt?; createdAt; updatedAt; error?
-}
-```
+- `research-t3.json`, version 2: pinned connection with `oauthAccess`; bindings with `runtimeMode`.
+- `research-t3-credentials.json`, version 2: OAuth token, grant ceiling, expiry, pinned environment and session epoch. The token is never returned by a route, passed to a model or written to logs.
+- `research-t3-tasks.json`, version 1: minimal task correspondence and lifecycle state. T3 remains the source of Thread history.
 
-- A binding is unique per bot and a projectId may be bound to one bot only. Bot ID is the key. Department never matters.
-  Project name changes do not matter (Project ID). Bot deletion, unbind, project disappearance, environment id change →
-  binding disabled (not silently rewritten); tasks stay, new operations are refused.
-- Validate every stored file with zod; a malformed file fails closed (feature unavailable, existing data untouched,
-  nothing overwritten).
-- Task states: the launch writes `pending-launch` with a fresh `clientRequestId` BEFORE the network call. On timeout or
-  transport error the task becomes `unknown`, never `failed`; a later `get_task_status` may retry the launch with the
-  SAME `clientRequestId` (same token/session namespace) or reconcile by `t3_thread_list`. Never mint a new id for the
-  same task. Unknown stays `unknown` until proven. Map T3 statuses: `preparing|queued|starting`→accepted,
-  `running`→running, `waiting`/waitingForInput/pendingRequestCount>0→waiting-input (approval is done by the owner in
-  the research T3 UI), `completed`→completed, `failed`→failed, `interrupted|cancelled`→stopped, anything else or a
-  read failure→unknown.
-- T3 is the source of truth for thread content and state; the ledger keeps only the mapping and last known state.
+Version 1 connection records using `access` and bindings without `runtimeMode` are read through a strict migration. Legacy Bot bindings become `approval-required`; they are not elevated. The next save writes version 2. Malformed or non-private files fail closed and are left untouched.
 
-### Connector (`server/research-t3/`)
+## Unknown launch and duplicate prevention
 
-Independent module with an injectable `fetch` and clock so tests use a fixture. Operations: connection check,
-environment check, project list/exists, thread list (project-scoped), launch, status, read, interrupt. It enforces:
-the pinned environment, the bound project id only, thread ownership (a thread id must be in the ledger for this bot and
-a `t3_thread_read` must report the same project), time-outs, response size caps, and scrubbed errors. Surface
-"unsupported by this T3 version" explicitly.
+The ledger row with a unique `clientRequestId` and credential epoch is saved before `t3_thread_launch` is sent. A timeout, disconnect, malformed answer or process restart after launch begins leaves the task `unknown` and retains the payload and id.
 
-### Tool `research_t3` (Bot-facing; one tool, `action` enum)
+`get_task_status`, `read_task` and the owner reconcile action never re-launch an unknown task. They make a read-only `t3_thread_list` request in the task's saved Project and adopt only one exact title match (`<title> (<taskId>)`) that no other ledger row owns. A missing, truncated, duplicated or unreachable result remains `unknown`.
 
-`project_status`, `list_tasks`, `start_task {title, instructions}`, `get_task_status {taskId}`, `read_task {taskId, after?}`,
-`stop_task {taskId}`. Inputs never carry URL, token, environment id, project id, thread id, runtime mode or binaries; the
-model refers to OMB task ids only. Visibility: only for a Bot with an enabled binding, and not in a group/room/guest
-or sub-thread context that is not the bot's own conversation; check at tool-list generation AND at call time (a stale or
-expired run capability is refused; binding removed → refused). Bot id comes from the trusted server execution context.
-`start_task` returns immediately with the task id and status; it never waits for work to finish. Prompt guidance (added
-only for bound Bots): ordinary consultation is answered by the Bot itself; use the tool only for real coding/work.
-The tool is not a bot-to-bot path: the ALL-room-only gate (`server/bot-talk-gate.ts`) stays untouched and a test proves
-the tool cannot address another bot.
+Only an owner/admin can request retry. Before it sends anything, it performs the same read-only reconciliation, verifies the task is still bound to the same environment and Project, verifies the same OAuth epoch and access ceiling, then resends only the original `clientRequestId`. A different OAuth session is never retried because T3 idempotency is scoped to that session. Any error from the explicit retry leaves the ledger `unknown`; a refusal of the retry cannot disprove that the first request was accepted.
 
-### Routes (owner only: `auth.scopes.includes("admin")`, same as `/api/native-connect`)
+An owner can instead release OpenMausBot tracking. This clears the held retry payload, preserves status `unknown`, and stops the task from blocking another binding or connection. It does **not** stop, cancel or interrupt a T3 Thread. A T3 stop remains a separate T3 operation. Released tasks cannot be retried from OpenMausBot; the owner must inspect T3 before starting similar work.
 
-Settings: `GET /api/research-t3` (status, no secrets), `PUT` connection settings, `POST /api/research-t3/connect`
-(runs the OAuth setup), `POST …/disconnect`, `GET …/projects`, `PUT/DELETE /api/bots/:id/research-binding`,
-`GET /api/bots/:id/research-binding`. The model/bot cannot grant itself a binding (no tool, no bot-capability route).
-Never expose credentials. Keep these unlisted from bots' own capability routes.
+Unknown tasks are never automatically retried after restart or status checks. An unresolved unknown task blocks a new task in that Bot's bound Project until it is reconciled or tracking is explicitly released.
 
-### UI
+## Owner routes
 
-Bot settings: a "Research T3" section (placed beside the existing access/NativeConnect settings; reuse its
-components and styles, English + i18n keys per repo rules): connection state, project picker (from the server), current
-binding, save, unbind, and clear errors (not connected, project gone, project already bound to another Bot, version
-unsupported). No dashboard, no sidebar, no per-thread OMB chats.
+All routes below require the server's `admin` scope; Bot model context cannot call them.
 
-## Tests (isolated; never the live app, the dev T3, or `~/.openmausbot-personal`)
+- `GET/PUT /api/research-t3`: connection settings and secret-free snapshot. `PUT` accepts `oauthAccess`, never a token.
+- `POST /api/research-t3/connect`, `/disconnect`, `/check`; connect may confirm a changed environment, but cannot acknowledge away an unknown launch.
+- `GET /api/research-t3/projects`.
+- `GET /api/bots/:botId/research-binding`; `PUT` accepts `projectId`, optional `expectedRevision`, and a supported `runtimeMode`; `DELETE` disables the binding.
+- `GET /api/bots/:botId/research-tasks`: task summaries for the Bot, with no instructions or credentials.
+- `GET /api/research-t3/tasks`: owner ledger summary.
+- `POST /api/research-t3/tasks/:taskId/reconcile`: read-only T3 lookup.
+- `POST /api/research-t3/tasks/:taskId/retry`: explicit same-id retry, subject to epoch and binding checks.
+- `POST /api/research-t3/tasks/:taskId/release-tracking`: releases only OpenMausBot tracking.
+- `POST /api/research-t3/tasks/prune`: removes terminal tasks only; unknown tasks are not pruned.
 
-Fixture: a fake T3 MCP/OAuth/environment HTTP server (in the test helpers) built from the verified schemas; fake engine
-for Bot turns; `launchVerificationServer`/`verificationServerEnvironment` for server-level tests.
-Required: (1) research vs dev isolation (port 3773, wrong environment id, no fallback); (2) binding save + restart restore;
-(3) unbound Bot has no research tool; (4) another project is refused; (5) wrong bot/thread ids refused; (6) thread is
-created in the right project; (7) ordinary chat creates no T3 thread; (8) start returns immediately for a long-running
-fixture thread; (9) status and result by task id; (10) after unbind new ops refused; (11) timeout → one thread, `unknown`,
-same clientRequestId on retry; (12) connection failure never touches another URL; (13) ALL-room gate intact;
-(14) NativeConnect/Direct Codex regression tests pass; (15) settings UI save/unbind/error rendering.
-Also: ratchets, typecheck, lint, check:layers, i18n:check, catalog goldens when tool catalog changes.
+## Bot tool and status
+
+`research_t3` offers `project_status`, `list_tasks`, `start_task`, `get_task_status`, `read_task`, and `stop_task`. Tool arguments are strict; runtime mode is not accepted from the model. Calls are checked against the server-side Bot binding and OpenMausBot conversation/turn capability. A Thread ID must belong to the saved Project.
+
+`start_task` returns the task id once the T3 launch call is accepted or its outcome is unknown; it never waits for the task to finish. Results come from `t3_thread_read`, with bounded output and an external-content marker. Approval questions remain in T3 Code; OpenMausBot does not approve them.
+
+Statuses: `pending-launch`, `accepted`, `running`, `waiting-input`, `completed`, `failed`, `stopped`, and `unknown`. `unknown` means the state is not confirmed, not that T3 failed. `trackingReleased` is independent of T3 Thread state.
+
+## Isolation and limits
+
+The Research T3 has its own base directory, database, environment id, port, service label and logs. The connector pins one loopback URL and environment id. It has no development-server fallback. The T3 CLI receives a scrubbed environment and the research base directory; implicit T3 environment variables are excluded.
+
+This separation is not an OS sandbox. Research T3 and harness processes still run under the same macOS user and can access that user's provider sign-ins and files. A separate macOS user or VM is the future OS-level isolation option. Current Phase 1 code does not create that boundary.
+
+## Verification contract
+
+Automated tests use a fake T3 whose schemas match captured T3 0.1.16 inputs. Tests verify version migration, OAuth/runtime mode separation, unknown-state reconciliation, owner-only controls, dedupe id reuse, Project isolation, secret redaction and the `research_t3` internal route. A fake result is not evidence of a real model run. Actual T3/MCP/model verification is recorded separately in the completion report with the exact isolation and tool history used.

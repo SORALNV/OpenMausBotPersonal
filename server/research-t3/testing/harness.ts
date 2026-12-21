@@ -55,7 +55,7 @@ export async function researchFixture(options: { fake?: FakeT3Options; host?: Pa
     root, home, data, directory, baseDir, fake, omb, cli, clock, host: make(), workspace,
     async connect(access = "approval-required") {
       writeEnvironmentId();
-      fixture.host.service.configure({ baseUrl: fake.url, baseDir, access });
+      fixture.host.service.configure({ baseUrl: fake.url, baseDir, oauthAccess: access });
       await fixture.host.service.connect();
     },
     reopen: (overrides) => make(overrides),

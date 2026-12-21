@@ -46,10 +46,12 @@ describe("H1: a launch or an interrupt whose outcome cannot be known is unknown,
   it("treats a reply in the wrong shape, or with an unusable thread id, as unknown", async () => {
     const f = await setup();
     f.fake.hook("t3_thread_launch", { replyData: { nothing: "useful" } });
-    expect((await start(f)).status).toBe("unknown");
+    const first = await start(f);
+    expect(first.status).toBe("unknown");
+    await f.host.service.releaseTracking(first.taskId);
     f.fake.hook("t3_thread_launch", { replyData: { threadId: "t".repeat(500), projectId: "proj-1", status: "running" } });
     expect((await start(f)).status).toBe("unknown");
-    expect(ledger(f).every((task) => task.status === "unknown" && task.pendingMessage)).toBe(true);
+    expect(ledger(f).every((task) => task.status === "unknown")).toBe(true);
     expect(f.reopen().service.snapshot().available).toBe(true);
   });
 
@@ -62,9 +64,14 @@ describe("H1: a launch or an interrupt whose outcome cannot be known is unknown,
       () => f.fake.hook("t3_thread_launch", { failWith: { code: "orchestration_error", message: "The run could not be started." } }),
       () => f.fake.hook("t3_thread_launch", { failWith: { code: "something_new", message: "A code this integration has never seen." } }),
     ];
-    for (const arm of cases) { arm(); expect((await start(f)).status).toBe("unknown"); }
+    for (const arm of cases) {
+      arm();
+      const task = await start(f);
+      expect(task.status).toBe("unknown");
+      await f.host.service.releaseTracking(task.taskId);
+    }
     expect(ledger(f)).toHaveLength(cases.length);
-    expect(ledger(f).every((task) => task.status === "unknown" && task.pendingMessage)).toBe(true);
+    expect(ledger(f).every((task) => task.status === "unknown" && (task.pendingMessage || task.trackingReleasedAt))).toBe(true);
   });
 
   it("is failed only for T3's own refusals, an authorization refusal or a failure before anything was sent", async () => {
@@ -109,22 +116,26 @@ describe("H1: a launch or an interrupt whose outcome cannot be known is unknown,
     expect(denied.outcomeUnknown).toBe(false);
   });
 
-  it("makes a retry that T3 or this side refuses outright final (failed), keeping the earlier uncertainty in the text", async () => {
+  it("never retries unknown launches during status checks and retains unknown if an owner retry is refused", async () => {
     const f = await setup();
     f.fake.hook("t3_thread_launch", { dropBefore: true });
     const first = await start(f);
     expect(first.status).toBe("unknown");
     f.fake.hook("t3_thread_launch", { failWith: { code: "capability_denied", message: "This credential is read-only." } });
     const view = await f.host.service.getTaskStatus("bot-a", first.taskId) as { status: string; error: string };
-    expect(view.status).toBe("failed");
-    expect(view.error).toContain("earlier attempt");
-    expect(view.error).toContain(`(${first.taskId})`);
-    expect(ledger(f)[0]!.pendingMessage).toBeUndefined();
+    expect(view.status).toBe("unknown");
+    expect(f.fake.launches()).toHaveLength(1);
+    expect(ledger(f)[0]!.pendingMessage).toBe("Run the benchmark and summarize.");
+    const retried = await f.host.service.retryUnknownTask(first.taskId) as { status: string; error?: string };
+    expect(retried.status).toBe("unknown");
+    expect(retried.error).toContain("same request id was retained");
+    expect(f.fake.launches()).toHaveLength(2);
 
     f.fake.hook("t3_thread_launch", { dropBefore: true });
+    await f.host.service.releaseTracking(first.taskId);
     const second = await start(f);
     f.clock.now += 400 * 86_400_000;
-    expect(await f.host.service.getTaskStatus("bot-a", second.taskId)).toMatchObject({ status: "failed" });
+    expect(await f.host.service.getTaskStatus("bot-a", second.taskId)).toMatchObject({ status: "unknown" });
   });
 });
 
@@ -191,38 +202,39 @@ async function mintToken(fake: FakeT3): Promise<string> {
 }
 
 describe("M3: the owner can settle unknown launches, prune the ledger, and a full ledger says so", () => {
-  it("abandons a launch of unknown outcome, which frees rebinding, connecting and disconnecting", async () => {
+  it("releases OpenMausBot tracking without stopping T3, which frees rebinding and reconnect", async () => {
     const f = await setup();
     f.fake.hook("t3_thread_launch", { dropBefore: true });
     const lost = await start(f);
     const blocked = await refusal(f.host.service.bind("bot-a", { projectId: "proj-2" }));
     expect(blocked.code).toBe("launch_outstanding");
-    expect(blocked.message).toContain(`/api/research-t3/tasks/${lost.taskId}/abandon`);
-    expect((await refusal(f.host.service.connect())).message).toContain(`/api/research-t3/tasks/${lost.taskId}/abandon`);
+    expect(blocked.message).toContain("release OpenMausBot tracking");
+    expect((await refusal(f.host.service.connect())).message).toContain("release OpenMausBot tracking");
     expect((await refusal(() => f.host.service.disconnect())).code).toBe("launch_outstanding");
 
-    const done = await f.host.service.abandonTask(lost.taskId);
-    expect(done).toMatchObject({ taskId: lost.taskId, status: "failed" });
-    expect(done.error).toContain("Abandoned by the owner");
-    expect(ledger(f)[0]).toMatchObject({ status: "failed" });
+    const done = await f.host.service.releaseTracking(lost.taskId);
+    expect(done).toMatchObject({ taskId: lost.taskId, status: "unknown", trackingReleased: true, t3Stopped: false });
+    expect(done.error).toContain("did not stop T3");
+    expect(ledger(f)[0]).toMatchObject({ status: "unknown" });
     expect(ledger(f)[0]!.pendingMessage).toBeUndefined();
-    expect(ledger(f)[0]!.abandonedAt).toBeTypeOf("number");
+    expect(ledger(f)[0]!.trackingReleasedAt).toBeTypeOf("number");
     expect((await f.host.service.bind("bot-a", { projectId: "proj-2" })).projectId).toBe("proj-2");
     await f.host.service.connect();
     f.host.service.disconnect();
   });
 
-  it("refuses to abandon anything but a launch of unknown outcome, and never repeats an abandoned launch", async () => {
+  it("refuses to release known tasks and never retries a released launch", async () => {
     const f = await setup();
     const running = await start(f);
-    expect((await refusal(f.host.service.abandonTask(running.taskId))).code).toBe("conflict");
-    expect((await refusal(f.host.service.abandonTask("rt_0000000000000000"))).code).toBe("task_not_found");
-    expect((await refusal(f.host.service.abandonTask("nonsense"))).code).toBe("invalid_request");
+    expect((await refusal(f.host.service.releaseTracking(running.taskId))).code).toBe("conflict");
+    expect((await refusal(f.host.service.releaseTracking("rt_0000000000000000"))).code).toBe("task_not_found");
+    expect((await refusal(f.host.service.releaseTracking("nonsense"))).code).toBe("invalid_request");
     f.fake.hook("t3_thread_launch", { dropBefore: true });
+    await f.host.service.stopTask("bot-a", running.taskId).catch(() => undefined);
     const lost = await start(f);
-    await f.host.service.abandonTask(lost.taskId);
+    await f.host.service.releaseTracking(lost.taskId);
     const launches = f.fake.launches().length;
-    expect(await f.host.service.getTaskStatus("bot-a", lost.taskId)).toMatchObject({ status: "failed", abandoned: true });
+    expect(await f.host.service.getTaskStatus("bot-a", lost.taskId)).toMatchObject({ status: "unknown", trackingReleased: true });
     expect(f.fake.launches()).toHaveLength(launches);
   });
 
@@ -231,6 +243,7 @@ describe("M3: the owner can settle unknown launches, prune the ledger, and a ful
     const running = await start(f, "running");
     f.fake.hook("t3_thread_launch", { dropBefore: true });
     const unknown = await start(f, "lost");
+    await f.host.service.releaseTracking(unknown.taskId);
     f.fake.hook("t3_thread_launch", { failWith: { code: "invalid_request", message: "no" } });
     const failed = await start(f, "refused");
     const doneId = (await start(f, "done")).taskId;
@@ -398,10 +411,10 @@ describe("L3: connecting does not lose settings saved while it runs", () => {
       return fetch(input, init);
     }) as typeof fetch;
     const f = await researchFixture({ host: { fetch: fakeFetch } }); open.push(f);
-    f.host.service.configure({ baseUrl: f.fake.url, baseDir: f.baseDir, access: "read-only" });
+    f.host.service.configure({ baseUrl: f.fake.url, baseDir: f.baseDir, oauthAccess: "read-only" });
     const connecting = refusal(f.host.service.connect());
     await waiting;
-    f.host.service.configure({ access: "full-access" });
+    f.host.service.configure({ oauthAccess: "full-access" });
     release();
     expect((await connecting).code).toBe("conflict");
     expect(f.host.service.snapshot().connection).toMatchObject({ connected: false });
@@ -455,7 +468,8 @@ describe("L8: reconcile, bodies and redaction", () => {
     const f = await setup();
     f.fake.hook("t3_thread_launch", { dropBefore: true });
     const lost = await start(f);
-    await f.host.service.connect({ acknowledgeUnknownLaunches: true });
+    await f.host.service.releaseTracking(lost.taskId);
+    await f.host.service.connect();
     const decoy = { threadId: "decoy", projectId: "proj-1", title: `Compare optimizers (${lost.taskId}) and more`, status: "running", waitingForInput: false, pendingRequestCount: 0, runStatus: "running", clientKey: "x", items: [], createdAt: new Date().toISOString() };
     f.fake.threads.set("decoy", decoy);
     expect(await f.host.service.getTaskStatus("bot-a", lost.taskId)).toMatchObject({ status: "unknown" });

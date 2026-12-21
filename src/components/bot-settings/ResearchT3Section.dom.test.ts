@@ -28,11 +28,11 @@ const { ResearchT3Section } = await import("./ResearchT3Section");
 
 const ENV = "env-0123456789abcdef";
 const connection = (over: Record<string, unknown> = {}) => ({
-  baseUrl: "http://127.0.0.1:3774", baseDir: "/Users/test/.t3-research", access: "approval-required", environmentId: ENV, serverVersion: "0.1.16",
-  modelSelection: null, connected: true, grantedAccess: "approval-required", credentialExpiresAt: Date.UTC(2027, 0, 15), expiringSoon: false, needsReconnect: false, ...over,
+  baseUrl: "http://127.0.0.1:3774", baseDir: "/Users/test/.t3-research", oauthAccess: "approval-required", environmentId: ENV, serverVersion: "0.1.16",
+  modelSelection: null, connected: true, grantedOAuthAccess: "approval-required", credentialExpiresAt: Date.UTC(2027, 0, 15), expiringSoon: false, needsReconnect: false, ...over,
 });
 const snapshot = (over: Record<string, unknown> = {}) => ({
-  available: true, defaults: { baseUrl: "http://127.0.0.1:3774", baseDir: "/Users/test/.t3-research", access: "approval-required" },
+  available: true, defaults: { baseUrl: "http://127.0.0.1:3774", baseDir: "/Users/test/.t3-research", oauthAccess: "approval-required" },
   connection: connection(), bindings: [], tasks: { total: 0, unknown: 0, pendingLaunch: 0 }, ...over,
 });
 const projects = [
@@ -42,13 +42,13 @@ const projects = [
   { id: "project-old-000004", title: "Old lab", archived: true, boundBotId: null },
 ];
 const binding = (over: Record<string, unknown> = {}) => ({
-  botId: "scout", projectId: "project-gamma-0003", workspacePath: "/Users/test/research/gamma", enabled: true, revision: 3, createdAt: 1, updatedAt: 2, ...over,
+  botId: "scout", projectId: "project-gamma-0003", workspacePath: "/Users/test/research/gamma", runtimeMode: "approval-required", enabled: true, revision: 3, createdAt: 1, updatedAt: 2, ...over,
 });
 const refuse = (status: number, code: string, error = "refused") => new ApiError(error, status, { error, code });
 
 /** A stateful fake of the owner routes; `over` replaces the answer to one route. */
-function server(state: { snap?: unknown; bound?: unknown; list?: unknown } = {}, over: (call: Call) => unknown | undefined = () => undefined) {
-  const live = { snap: state.snap ?? snapshot(), bound: state.bound ?? null, list: state.list ?? projects };
+function server(state: { snap?: unknown; bound?: unknown; list?: unknown; tasks?: unknown } = {}, over: (call: Call) => unknown | undefined = () => undefined) {
+  const live = { snap: state.snap ?? snapshot(), bound: state.bound ?? null, list: state.list ?? projects, tasks: state.tasks ?? [] };
   fx.handle = (call) => {
     const special = over(call);
     if (special !== undefined) { if (special instanceof Error) throw special; return special; }
@@ -56,9 +56,10 @@ function server(state: { snap?: unknown; bound?: unknown; list?: unknown } = {},
     if (path === "/api/research-t3" && method === "GET") return live.snap;
     if (path === "/api/research-t3/projects") return { projects: live.list };
     if (path === "/api/bots/scout/research-binding" && method === "GET") return { binding: live.bound };
+    if (path === "/api/bots/scout/research-tasks" && method === "GET") return { tasks: live.tasks };
     if (path === "/api/bots/scout/research-binding" && method === "PUT") {
-      const prior = live.bound as { revision: number } | null;
-      live.bound = binding({ projectId: body!.projectId, workspacePath: "/Users/test/research/picked", revision: (prior?.revision ?? 0) + 1 });
+      const prior = live.bound as { revision: number; runtimeMode?: string } | null;
+      live.bound = binding({ projectId: body!.projectId, runtimeMode: body!.runtimeMode ?? prior?.runtimeMode ?? "approval-required", workspacePath: "/Users/test/research/picked", revision: (prior?.revision ?? 0) + 1 });
       return { binding: live.bound };
     }
     if (path === "/api/bots/scout/research-binding" && method === "DELETE") {
@@ -67,7 +68,7 @@ function server(state: { snap?: unknown; bound?: unknown; list?: unknown } = {},
     }
     if (path === "/api/research-t3/check") return { ok: true, environmentId: ENV, serverVersion: "0.1.16" };
     if (path === "/api/research-t3/connect" || path === "/api/research-t3/disconnect") return live.snap;
-    if (path === "/api/research-t3" && method === "PUT") { live.snap = snapshot({ connection: connection({ baseUrl: body!.baseUrl, access: body!.access, modelSelection: body!.modelSelection, needsReconnect: true }) }); return live.snap; }
+    if (path === "/api/research-t3" && method === "PUT") { live.snap = snapshot({ connection: connection({ baseUrl: body!.baseUrl, oauthAccess: body!.oauthAccess, modelSelection: body!.modelSelection, needsReconnect: true }) }); return live.snap; }
     throw new Error(`unexpected ${method} ${path}`);
   };
   return live;
@@ -152,7 +153,7 @@ describe("connection", () => {
   });
 
   it("shows not connected with only Connect, and no project list", async () => {
-    server({ snap: snapshot({ connection: connection({ connected: false, serverVersion: null, grantedAccess: null, credentialExpiresAt: null }) }) });
+    server({ snap: snapshot({ connection: connection({ connected: false, serverVersion: null, grantedOAuthAccess: null, credentialExpiresAt: null }) }) });
     await render();
     await settle();
     expect(fact("state")).toContain("Not connected");
@@ -190,7 +191,7 @@ describe("connection", () => {
     await settle();
     expect(button("Save settings")!.disabled).toBe(true);
     await typeInto(host.querySelector<HTMLInputElement>("input[inputmode=url]")!, "http://127.0.0.1:3790");
-    await pickOption(host.querySelector('select[aria-label="Access level"]')!, "full-access", host);
+    await pickOption(host.querySelector('select[aria-label="OAuth access ceiling"]')!, "full-access", host);
     await typeInto(host.querySelector<HTMLInputElement>('input[aria-label="Provider instance"]')!, "codex");
     expect(button("Save settings")!.disabled).toBe(true);
     expect(host.textContent).toContain("Fill in both the provider instance and the model");
@@ -198,7 +199,7 @@ describe("connection", () => {
     expect(button("Connect again")!.disabled).toBe(true);
     await press("Save settings");
     expect(sent("PUT", "/api/research-t3")[0]!.body).toEqual({
-      baseUrl: "http://127.0.0.1:3790", access: "full-access", modelSelection: { instanceId: "codex", model: "gpt-test" },
+      baseUrl: "http://127.0.0.1:3790", oauthAccess: "full-access", modelSelection: { instanceId: "codex", model: "gpt-test" },
     });
     expect(host.textContent).toContain("Settings saved.");
     expect(host.querySelector("[data-research-reconnect]")).not.toBeNull();
@@ -240,7 +241,7 @@ describe("the project binding", () => {
     expect(button("Unbind")!.disabled).toBe(true);
     await act(async () => { radio("project-alpha-0001").click(); });
     await press("Save binding");
-    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 4 });
+    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 4, runtimeMode: "approval-required" });
   });
 
   it("saves a chosen project with the revision it last read, then the next one with the new revision", async () => {
@@ -250,13 +251,24 @@ describe("the project binding", () => {
     expect(button("Save binding")!.disabled).toBe(true);
     await act(async () => { radio("project-alpha-0001").click(); });
     await press("Save binding");
-    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 0 });
+    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 0, runtimeMode: "approval-required" });
     expect(host.textContent).toContain("Binding saved.");
     expect(fact("folder")).toContain("/Users/test/research/picked");
     expect(button("Save binding")!.disabled).toBe(true);
     await act(async () => { radio("project-gamma-0003").click(); });
     await press("Save binding");
-    expect(sent("PUT", "/api/bots/scout/research-binding")[1]!.body).toEqual({ projectId: "project-gamma-0003", expectedRevision: 1 });
+    expect(sent("PUT", "/api/bots/scout/research-binding")[1]!.body).toEqual({ projectId: "project-gamma-0003", expectedRevision: 1, runtimeMode: "approval-required" });
+  });
+
+  it("lets the owner set a supported per-Bot runtime mode without changing OAuth access", async () => {
+    server({ bound: binding() });
+    await render();
+    await settle();
+    await pickOption(host.querySelector('select[aria-label="Thread permission mode for this bot"]')!, "auto-accept-edits", host);
+    expect(button("Save binding")!.disabled).toBe(false);
+    await press("Save binding");
+    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-gamma-0003", expectedRevision: 3, runtimeMode: "auto-accept-edits" });
+    expect(sent("PUT", "/api/research-t3")).toEqual([]);
   });
 
   it("unbinds, and shows the binding as off", async () => {
@@ -391,42 +403,60 @@ describe("errors", () => {
     expect(host.textContent).toContain("Connected.");
   });
 
-  it("asks before connecting or disconnecting while started tasks are of unknown outcome, and can be cancelled", async () => {
-    server({ snap: snapshot({ tasks: { total: 3, unknown: 2, pendingLaunch: 1 } }) }, (call) => {
+  it("requires explicit task tracking release before connect or disconnect and does not bypass it", async () => {
+    const task = { taskId: "rt_0123456789abcdef", title: "Unclear launch", projectId: "project-gamma-0003", status: "unknown", hasThread: false, retryable: true, trackingReleased: false };
+    server({ snap: snapshot({ tasks: { total: 1, unknown: 1, pendingLaunch: 0 } }), bound: binding(), tasks: [task] }, (call) => {
       if (!call.path.endsWith("/connect") && !call.path.endsWith("/disconnect")) return undefined;
-      return call.body?.acknowledgeUnknownLaunches ? undefined : refuse(409, "launch_outstanding");
+      return refuse(409, "launch_outstanding");
     });
+    vi.stubGlobal("confirm", () => true);
     await render();
     await settle();
     await press("Disconnect");
-    expect(host.querySelector("[data-research-confirm-launches]")?.textContent).toContain("3 started tasks may not have reached");
-    await press("Cancel");
     expect(host.querySelector("[data-research-confirm]")).toBeNull();
-    expect(sent("POST", "/api/research-t3/disconnect")).toHaveLength(1);
-    await press("Disconnect");
-    await press("Disconnect anyway");
-    expect(sent("POST", "/api/research-t3/disconnect").map((call) => call.body)).toEqual([{}, {}, { acknowledgeUnknownLaunches: true }]);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Check its status before changing this");
     await press("Connect again");
-    await press("Connect anyway");
-    expect(sent("POST", "/api/research-t3/connect").map((call) => call.body)).toEqual([{}, { acknowledgeUnknownLaunches: true }]);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Check its status before changing this");
+    expect(sent("POST", "/api/research-t3/disconnect").map((call) => call.body)).toEqual([{}]);
+    expect(sent("POST", "/api/research-t3/connect").map((call) => call.body)).toEqual([{}]);
+    await press("Release OpenMausBot tracking");
+    expect(sent("POST", `/api/research-t3/tasks/${task.taskId}/release-tracking`)).toHaveLength(1);
+    vi.unstubAllGlobals();
   });
 
-  it("collects both confirmations when the server asks for each in turn", async () => {
+  it("keeps environment confirmation separate from unresolved launch state", async () => {
     server({}, (call) => {
       if (call.path !== "/api/research-t3/connect") return undefined;
       if (!call.body?.confirmEnvironmentChange) return refuse(409, "environment_mismatch");
-      if (!call.body?.acknowledgeUnknownLaunches) return refuse(409, "launch_outstanding");
-      return undefined;
+      return refuse(409, "launch_outstanding");
     });
     await render();
     await settle();
     await press("Connect again");
-    await press("Connect anyway");
     expect(host.querySelector("[data-research-confirm-environment]")).not.toBeNull();
-    expect(host.querySelector("[data-research-confirm-launches]")).not.toBeNull();
     await press("Connect anyway");
-    expect(sent("POST", "/api/research-t3/connect").at(-1)!.body).toEqual({ confirmEnvironmentChange: true, acknowledgeUnknownLaunches: true });
+    expect(sent("POST", "/api/research-t3/connect").at(-1)!.body).toEqual({ confirmEnvironmentChange: true });
     expect(host.querySelector("[data-research-confirm]")).toBeNull();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Check its status before changing this");
+  });
+});
+
+describe("uncertain task controls", () => {
+  it("exposes read-only reconciliation and clearly separate owner retry and tracking release", async () => {
+    const task = { taskId: "rt_0123456789abcdef", title: "Short check", projectId: "project-gamma-0003", status: "unknown", hasThread: false, retryable: true, trackingReleased: false, error: "T3 did not confirm." };
+    server({ bound: binding(), tasks: [task] });
+    vi.stubGlobal("confirm", () => true);
+    await render();
+    await settle();
+    expect(button("Check research server")).toBeDefined();
+    await press("Check research server");
+    expect(sent("POST", `/api/research-t3/tasks/${task.taskId}/reconcile`)).toHaveLength(1);
+    await press("Retry with same request ID");
+    expect(sent("POST", `/api/research-t3/tasks/${task.taskId}/retry`)).toHaveLength(1);
+    await press("Release OpenMausBot tracking");
+    expect(sent("POST", `/api/research-t3/tasks/${task.taskId}/release-tracking`)).toHaveLength(1);
+    expect(fx.calls.find((call) => call.path.includes("release-tracking"))).toBeDefined();
+    vi.unstubAllGlobals();
   });
 });
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { readBounded } from "./bounded.ts";
 import { ResearchError, scrub } from "./errors.ts";
 import { T3McpClient, T3Error } from "./mcp-client.ts";
-import { clipText, T3_ID, validateBaseUrl, type ResearchTask, type TaskStatus, type ModelSelection } from "./schemas.ts";
+import { clipText, runtimeModeSchema, T3_ID, validateBaseUrl, type OAuthAccessLevel, type ResearchTask, type TaskStatus, type ModelSelection, type T3RuntimeMode } from "./schemas.ts";
 import type { ResearchT3Store } from "./store.ts";
 
 /** Everything T3 sends that is stored or shown is bounded here: identifiers must be plain, labels are clipped. */
@@ -15,13 +15,13 @@ const projectListSchema = z.looseObject({ projects: z.array(projectSchema), next
 const threadSchema = z.looseObject({
   threadId: t3Id, projectId: t3Id, title: label(200).default(""), status: label(60),
   waitingForInput: z.boolean().nullish(), pendingRequestCount: z.number().nullish(), updatedAt: z.string().optional(),
-  createdBy: label(40).nullish(), creationSource: label(40).nullish(),
+  createdBy: label(40).nullish(), creationSource: label(40).nullish(), runtimeMode: z.string().max(60).optional(),
 });
 const threadListSchema = z.looseObject({ threads: z.array(threadSchema), nextCursor: cursor });
 const itemSchema = z.looseObject({ position: z.number(), type: label(60), status: label(40).optional(), createdBy: label(40).nullish(), text: z.string().nullish(), textTruncated: z.boolean().optional(), updatedAt: z.string().optional() });
 const runSchema = z.looseObject({ ordinal: z.number(), status: label(40) });
 const readSchema = z.looseObject({ thread: threadSchema, recentRuns: z.array(runSchema).optional(), items: z.array(itemSchema), nextPosition: z.number().nullish(), hasMore: z.boolean().optional() });
-const launchSchema = z.looseObject({ threadId: t3Id, projectId: t3Id, status: label(60).nullish() });
+const launchSchema = z.looseObject({ threadId: t3Id, projectId: t3Id, status: label(60).nullish(), runtimeMode: z.string().max(60).optional() });
 const interruptSchema = z.looseObject({ threadId: z.string(), status: label(60) });
 
 export interface T3Project { id: string; title: string; workspaceRoot: string; archived: boolean }
@@ -30,6 +30,7 @@ export interface T3Thread {
   /** Status of the thread's newest run: null when T3 lists no run, undefined when the run list was not read (a thread list). */
   lastRunStatus?: string | null;
   createdBy?: string; creationSource?: string;
+  runtimeMode?: string;
 }
 export interface T3Item { position: number; type: string; role: string; text: string; truncated: boolean }
 export interface ConnectorDeps {
@@ -100,6 +101,7 @@ export class ResearchConnector {
 
   /** The credential epoch a launch made right now would be sent under. */
   currentEpoch(): string { return this.target().credentials.epoch; }
+  currentOAuthAccess(): OAuthAccessLevel { return this.target().credentials.oauthAccess; }
 
   /** `mutating` calls (launch, interrupt) report every failure after the request was sent as outcome-unknown unless T3's own answer proves it did not run. */
   private fail(error: unknown, secrets: string[] = [], mutating = false): never {
@@ -198,7 +200,8 @@ export class ResearchConnector {
     const newest = runs?.length ? runs.reduce((best, run) => (run.ordinal > best.ordinal ? run : best)) : undefined;
     return { threadId: raw.threadId, projectId: raw.projectId, title: raw.title, status: raw.status, waitingForInput: raw.waitingForInput === true, pendingRequestCount: raw.pendingRequestCount ?? 0,
       ...(runs === undefined ? {} : { lastRunStatus: newest?.status ?? null }),
-      ...(raw.createdBy ? { createdBy: raw.createdBy } : {}), ...(raw.creationSource ? { creationSource: raw.creationSource } : {}) };
+      ...(raw.createdBy ? { createdBy: raw.createdBy } : {}), ...(raw.creationSource ? { creationSource: raw.creationSource } : {}),
+      ...(raw.runtimeMode ? { runtimeMode: raw.runtimeMode } : {}) };
   }
 
   /** Threads of one project only. A thread T3 reports under another project is dropped, never trusted. */
@@ -218,16 +221,17 @@ export class ResearchConnector {
    * Sends the launch the ledger already holds. The same clientRequestId in the same credential epoch returns the same
    * thread. `beforeSend` runs right before the request leaves (after any handshake) and may refuse it.
    */
-  async launch(task: ResearchTask, message: string, hooks: { beforeSend?: () => void } = {}): Promise<T3Thread> {
+  async launch(task: ResearchTask, message: string, hooks: { runtimeMode: T3RuntimeMode; beforeSend?: () => void }): Promise<T3Thread> {
     const target = this.target();
     if (task.sessionEpoch !== target.credentials.epoch) throw new ResearchError("launch_outstanding", "The credential changed since this launch was sent, so it cannot be repeated safely.");
     const modelSelection: ModelSelection | undefined = target.modelSelection;
     const result = await this.tool("t3_thread_launch", {
       title: `${task.title} (${task.id})`, message, projectId: task.projectId, clientRequestId: task.clientRequestId,
       ...(modelSelection ? { modelSelection } : {}), generateTitle: false,
-      ...(target.credentials.access === "read-only" ? {} : { runtimeMode: target.credentials.access }),
+      runtimeMode: runtimeModeSchema.parse(hooks.runtimeMode),
     }, launchSchema, { timeoutMs: this.deps.timeouts?.launch ?? 30_000, mutating: true, ...(hooks.beforeSend ? { beforeSend: hooks.beforeSend } : {}) });
-    return { threadId: result.threadId, projectId: result.projectId, title: task.title, status: result.status || "queued", waitingForInput: false, pendingRequestCount: 0 };
+    return { threadId: result.threadId, projectId: result.projectId, title: task.title, status: result.status || "queued", waitingForInput: false, pendingRequestCount: 0,
+      ...(result.runtimeMode ? { runtimeMode: result.runtimeMode } : {}) };
   }
 
   /** The thread behind a ledger task, only if T3 reports it in the task's own project. */

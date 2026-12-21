@@ -32,7 +32,7 @@ describe("the owner's research T3 routes", () => {
   it("refuse everything without the admin scope, a Bot-side capability included", async () => {
     const { api } = await setup(["client"]);
     for (const [method, path] of [["GET", "/api/research-t3"], ["PUT", "/api/research-t3"], ["POST", "/api/research-t3/connect"], ["POST", "/api/research-t3/disconnect"], ["GET", "/api/research-t3/projects"],
-      ["POST", "/api/research-t3/check"], ["GET", "/api/research-t3/tasks"], ["POST", "/api/research-t3/tasks/prune"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/abandon"], ["GET", "/api/bots/bot-a/research-binding"], ["PUT", "/api/bots/bot-a/research-binding"], ["DELETE", "/api/bots/bot-a/research-binding"]] as const) {
+      ["POST", "/api/research-t3/check"], ["GET", "/api/research-t3/tasks"], ["POST", "/api/research-t3/tasks/prune"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/reconcile"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/retry"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/release-tracking"], ["GET", "/api/bots/bot-a/research-binding"], ["PUT", "/api/bots/bot-a/research-binding"], ["DELETE", "/api/bots/bot-a/research-binding"], ["GET", "/api/bots/bot-a/research-tasks"]] as const) {
       const result = await api(method, path, method === "GET" || method === "DELETE" ? undefined : {});
       expect(result.status, `${method} ${path}`).toBe(403);
     }
@@ -47,17 +47,18 @@ describe("the owner's research T3 routes", () => {
   it("walks settings, connect, projects, bind, status, unbind and disconnect without ever returning a secret", async () => {
     const { f, api } = await setup();
     const initial = await api("GET", "/api/research-t3");
-    expect(initial.body).toMatchObject({ available: true, connection: null, defaults: { baseUrl: "http://127.0.0.1:3774", access: "approval-required" }, bindings: [] });
-    const saved = await api("PUT", "/api/research-t3", { baseUrl: f.fake.url, baseDir: f.baseDir, access: "auto-accept-edits", modelSelection: { instanceId: "codex", model: "gpt-x" } });
-    expect(saved.body.connection).toMatchObject({ baseUrl: f.fake.url, access: "auto-accept-edits", connected: false, environmentId: null, modelSelection: { instanceId: "codex", model: "gpt-x" } });
+    expect(initial.body).toMatchObject({ available: true, connection: null, defaults: { baseUrl: "http://127.0.0.1:3774", oauthAccess: "approval-required" }, bindings: [] });
+    const saved = await api("PUT", "/api/research-t3", { baseUrl: f.fake.url, baseDir: f.baseDir, oauthAccess: "auto-accept-edits", modelSelection: { instanceId: "codex", model: "gpt-x" } });
+    expect(saved.body.connection).toMatchObject({ baseUrl: f.fake.url, oauthAccess: "auto-accept-edits", connected: false, environmentId: null, modelSelection: { instanceId: "codex", model: "gpt-x" } });
     expect((await api("GET", "/api/research-t3/projects")).status).toBe(409);
-    expect((await api("POST", "/api/research-t3/connect", {})).body.connection).toMatchObject({ connected: true, environmentId: f.fake.environmentId, grantedAccess: "auto-accept-edits", needsReconnect: false });
+    expect((await api("POST", "/api/research-t3/connect", {})).body.connection).toMatchObject({ connected: true, environmentId: f.fake.environmentId, grantedOAuthAccess: "auto-accept-edits", needsReconnect: false });
     expect((await api("GET", "/api/research-t3/projects")).body.projects.map((p: { id: string }) => p.id)).toEqual(["proj-1", "proj-2"]);
     expect((await api("POST", "/api/research-t3/check")).body).toMatchObject({ ok: true, environmentId: f.fake.environmentId });
 
     expect((await api("GET", "/api/bots/bot-a/research-binding")).body).toEqual({ binding: null });
-    const bound = await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1" });
-    expect(bound.body.binding).toMatchObject({ botId: "bot-a", projectId: "proj-1", enabled: true, revision: 1, workspacePath: f.workspace("one") });
+    const bound = await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1", runtimeMode: "auto" });
+    expect(bound.body.binding).toMatchObject({ botId: "bot-a", projectId: "proj-1", runtimeMode: "auto", enabled: true, revision: 1, workspacePath: f.workspace("one") });
+    expect((await api("GET", "/api/bots/bot-a/research-tasks")).body.tasks).toEqual([]);
     expect((await api("PUT", "/api/bots/bot-b/research-binding", { projectId: "proj-1" }))).toMatchObject({ status: 409, body: { code: "project_taken" } });
     expect((await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1", expectedRevision: 9 }))).toMatchObject({ status: 409, body: { code: "conflict" } });
     expect((await api("PUT", "/api/bots/ghost/research-binding", { projectId: "proj-2" })).status).toBe(404);
@@ -98,7 +99,8 @@ describe("the owner's research T3 routes", () => {
     expect(await api("PUT", "/api/research-t3", { baseUrl: "http://127.0.0.1:3773" })).toMatchObject({ status: 400, body: { code: "invalid_base_url" } });
     expect(await api("PUT", "/api/research-t3", { baseUrl: "http://example.com:3774" })).toMatchObject({ status: 400, body: { code: "invalid_base_url" } });
     expect(await api("PUT", "/api/research-t3", { nonsense: true })).toMatchObject({ status: 400, body: { code: "invalid_request" } });
-    expect(await api("PUT", "/api/research-t3", { access: "root" })).toMatchObject({ status: 400, body: { code: "invalid_request" } });
+    expect(await api("PUT", "/api/research-t3", { oauthAccess: "root" })).toMatchObject({ status: 400, body: { code: "invalid_request" } });
+    expect(await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1", runtimeMode: "read-only" })).toMatchObject({ status: 400, body: { code: "invalid_request" } });
     expect(await api("POST", "/api/research-t3/connect", {})).toMatchObject({ status: 400, body: { code: "invalid_request" } });
   });
 
@@ -115,32 +117,38 @@ describe("the owner's research T3 routes", () => {
     expect((await api("GET", "/api/bots/bot-a/research-binding")).body.binding).toMatchObject({ enabled: false, disabledReason: "project-gone" });
   });
 
-  it("lists the ledger, abandons a launch of unknown outcome and prunes finished tasks, owner only", async () => {
+  it("lists, reconciles, retries and releases an unknown launch through owner-only routes", async () => {
     const { f, api } = await setup();
     await api("PUT", "/api/research-t3", { baseUrl: f.fake.url, baseDir: f.baseDir });
     await api("POST", "/api/research-t3/connect", {});
     await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1" });
     f.fake.hook("t3_thread_launch", { dropBefore: true });
     const lost = await f.host.service.startTask("bot-a", { title: "Lost", instructions: "secret instructions" });
-    f.fake.hook("t3_thread_launch", { failWith: { code: "invalid_request", message: "refused" } });
-    await f.host.service.startTask("bot-a", { title: "Refused", instructions: "more secret instructions" });
     const listed = await api("GET", "/api/research-t3/tasks");
     expect(listed.status).toBe(200);
-    expect(listed.body.tasks.map((task: { title: string; status: string }) => [task.title, task.status]).sort()).toEqual([["Lost", "unknown"], ["Refused", "failed"]]);
+    expect(listed.body.tasks.map((task: { title: string; status: string }) => [task.title, task.status])).toEqual([["Lost", "unknown"]]);
     expect(JSON.stringify(listed.body)).not.toContain("secret instructions");
     expect(listed.body.tasks.find((task: { title: string }) => task.title === "Lost")).toMatchObject({ retryable: true, hasThread: false });
+    expect((await api("GET", "/api/bots/bot-a/research-tasks")).body.tasks).toHaveLength(1);
 
     expect((await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-2" })).body).toMatchObject({ code: "launch_outstanding" });
-    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/abandon`, { extra: 1 })).status).toBe(400);
-    const abandoned = await api("POST", `/api/research-t3/tasks/${lost.taskId}/abandon`, {});
-    expect(abandoned).toMatchObject({ status: 200, body: { taskId: lost.taskId, status: "failed" } });
-    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/abandon`, {})).body).toMatchObject({ code: "conflict" });
-    expect((await api("POST", "/api/research-t3/tasks/rt_ffffffffffffffff/abandon", {})).body).toMatchObject({ code: "task_not_found" });
+    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/reconcile`, { extra: 1 })).status).toBe(400);
+    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/reconcile`, {})).body).toMatchObject({ status: "unknown" });
+    expect(f.fake.launches()).toHaveLength(1);
+    f.fake.hook("t3_thread_launch", { failWith: { code: "capability_denied", message: "refused" } });
+    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/retry`, {})).body).toMatchObject({ status: "unknown" });
+    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/release-tracking`, { extra: 1 })).status).toBe(400);
+    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/release-tracking`, {})).body).toMatchObject({ status: "unknown", trackingReleased: true, t3Stopped: false });
+    expect((await api("POST", `/api/research-t3/tasks/${lost.taskId}/retry`, {})).body).toMatchObject({ code: "launch_outstanding" });
+    expect((await api("POST", "/api/research-t3/tasks/rt_ffffffffffffffff/reconcile", {})).body).toMatchObject({ code: "task_not_found" });
     expect((await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-2" })).status).toBe(200);
+    await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1" });
+    f.fake.hook("t3_thread_launch", { failWith: { code: "invalid_request", message: "refused" } });
+    await f.host.service.startTask("bot-a", { title: "Refused", instructions: "more secret instructions" });
 
     expect((await api("POST", "/api/research-t3/tasks/prune", { olderThanDays: -1 })).status).toBe(400);
     expect((await api("POST", "/api/research-t3/tasks/prune", { nonsense: true })).status).toBe(400);
-    expect((await api("POST", "/api/research-t3/tasks/prune", {})).body).toEqual({ removed: 2, remaining: 0 });
-    expect((await api("GET", "/api/research-t3/tasks")).body.tasks).toEqual([]);
+    expect((await api("POST", "/api/research-t3/tasks/prune", {})).body).toEqual({ removed: 1, remaining: 1 });
+    expect((await api("GET", "/api/research-t3/tasks")).body.tasks).toMatchObject([expect.objectContaining({ taskId: lost.taskId, status: "unknown", trackingReleased: true })]);
   });
 });

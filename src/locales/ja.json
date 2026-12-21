@@ -13462,5 +13462,19 @@
   "media.zoomReset": "ズーム {zoom}%：全体表示に戻す",
   "media.loadFailed": "ビューアーを読み込めませんでした。閉じてからもう一度お試しください。",
   "server.subThread.ownerStopped": "Sub-thread \"{title}\" stopped without finishing: {detail}. Read what it did with session_read, then start it again with sub_threads if it should finish.",
-  "server.subThread.ownerStoppedAgain": "Sub-thread \"{title}\" stopped again after its automatic restart: {detail}. Read what it did with session_read, then start it again with sub_threads if it should finish."
+  "server.subThread.ownerStoppedAgain": "Sub-thread \"{title}\" stopped again after its automatic restart: {detail}. Read what it did with session_read, then start it again with sub_threads if it should finish.",
+  "researchT3.settings.oauthAccess": "OAuth 権限の上限",
+  "researchT3.settings.oauthAccessHint": "この OpenMausBot 接続に付与する最大権限です。変更後は再接続が必要です。",
+  "researchT3.binding.runtimeMode": "この Bot のスレッド実行権限",
+  "researchT3.binding.runtimeModeHint": "この Bot の新しいタスクに適用されます。OAuth、研究用サーバー、ハーネスの制限も適用されます。",
+  "researchT3.tasks.title": "タスク管理",
+  "researchT3.tasks.empty": "この Bot から研究用サーバーに委任したタスクはありません。",
+  "researchT3.tasks.state": "タスク",
+  "researchT3.tasks.reconcile": "研究用サーバーの状態を確認",
+  "researchT3.tasks.retry": "同じリクエスト ID で再試行",
+  "researchT3.tasks.release": "OpenMausBot の追跡を解除",
+  "researchT3.tasks.confirmRetry": "先に研究用サーバーを確認し、元のリクエストを同じ clientRequestId で再送します。既存スレッドが返される場合があります。続けますか？",
+  "researchT3.tasks.confirmRelease": "保存済みの再試行内容を消し、OpenMausBot の追跡を解除します。研究用サーバーの処理は停止・中断されません。続けますか？",
+  "researchT3.tasks.released": "OpenMausBot の追跡を解除しました。研究用サーバーでは処理が続いている可能性があります。",
+  "researchT3.error.capabilityDenied": "OAuth 権限ではこの操作を実行できません。タスクは送信されていません。"
 }

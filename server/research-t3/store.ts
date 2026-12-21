@@ -6,7 +6,7 @@ import { writeFileAtomic } from "../atomic.ts";
 import { ResearchError } from "./errors.ts";
 import {
   clipText, credentialsFileSchema, MAX_LEDGER_BYTES, MAX_TASKS, settingsFileSchema, taskSchema, tasksFileSchema,
-  type Binding, type Connection, type Credentials, type DisabledReason, type ResearchTask, type SettingsFile, type TasksFile,
+  type Binding, type Connection, type Credentials, type CredentialsFile, type DisabledReason, type ResearchTask, type SettingsFile, type T3RuntimeMode, type TasksFile,
 } from "./schemas.ts";
 
 const MAX_FILE_BYTES = 8_000_000;
@@ -38,9 +38,9 @@ export type StoreStatus = { ok: true } | { ok: false; reason: string };
  */
 export class ResearchT3Store {
   private readonly settings: PrivateJson<SettingsFile>;
-  private readonly creds: PrivateJson<{ version: 1; credentials: Credentials | null }>;
+  private readonly creds: PrivateJson<CredentialsFile>;
   private readonly ledger: PrivateJson<TasksFile>;
-  private file: SettingsFile = { version: 1, connection: null, bindings: [] };
+  private file: SettingsFile = { version: 2, connection: null, bindings: [] };
   private credentials: Credentials | null = null;
   private tasks: ResearchTask[] = [];
   private failure: string | null = null;
@@ -49,7 +49,7 @@ export class ResearchT3Store {
   constructor(directory: string, now: () => number = Date.now) {
     this.now = now;
     this.settings = new PrivateJson(join(directory, "research-t3.json"), settingsFileSchema, this.file);
-    this.creds = new PrivateJson(join(directory, "research-t3-credentials.json"), credentialsFileSchema, { version: 1, credentials: null });
+    this.creds = new PrivateJson(join(directory, "research-t3-credentials.json"), credentialsFileSchema, { version: 2, credentials: null });
     this.ledger = new PrivateJson(join(directory, "research-t3-tasks.json"), tasksFileSchema, { version: 1, tasks: [] });
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -63,7 +63,7 @@ export class ResearchT3Store {
       this.tasks = this.ledger.load().tasks;
     } catch {
       this.failure = "A research T3 file is malformed or not owner-private. Nothing was changed; repair or remove it to continue.";
-      this.file = { version: 1, connection: null, bindings: [] }; this.credentials = null; this.tasks = [];
+      this.file = { version: 2, connection: null, bindings: [] }; this.credentials = null; this.tasks = [];
     }
   }
 
@@ -87,19 +87,20 @@ export class ResearchT3Store {
   /** Disconnect forgets the token only; the pinned server and the bindings stay so a reconnect resumes them. */
   setCredentials(next: Credentials | null): void {
     this.writable();
-    this.creds.save({ version: 1, credentials: next });
+    this.creds.save({ version: 2, credentials: next });
     this.credentials = next;
   }
 
   /** The one write path for bindings: unique per bot, and one project belongs to at most one enabled binding. */
-  putBinding(input: { botId: string; environmentId: string; projectId: string; workspacePath: string }, expectedRevision?: number): Binding {
+  putBinding(input: { botId: string; environmentId: string; projectId: string; workspacePath: string; runtimeMode?: Binding["runtimeMode"] }, expectedRevision?: number): Binding {
     this.writable();
     const existing = this.file.bindings.find((binding) => binding.botId === input.botId);
     if (expectedRevision !== undefined && (existing?.revision ?? 0) !== expectedRevision) throw new ResearchError("conflict", "The binding changed since it was read. Reload and try again.");
     const taken = this.file.bindings.find((binding) => binding.enabled && binding.botId !== input.botId && binding.environmentId === input.environmentId && binding.projectId === input.projectId);
     if (taken) throw new ResearchError("project_taken", "That project is already bound to another Bot.");
     const at = this.now();
-    const next: Binding = { botId: input.botId, environmentId: input.environmentId, projectId: input.projectId, workspacePath: input.workspacePath, enabled: true,
+    const next: Binding = { botId: input.botId, environmentId: input.environmentId, projectId: input.projectId, workspacePath: input.workspacePath,
+      runtimeMode: input.runtimeMode ?? existing?.runtimeMode ?? "approval-required", enabled: true,
       createdAt: existing?.createdAt ?? at, updatedAt: at, revision: (existing?.revision ?? 0) + 1 };
     this.saveSettings({ ...this.file, bindings: [...this.file.bindings.filter((binding) => binding.botId !== input.botId), next] });
     return { ...next };
@@ -122,14 +123,15 @@ export class ResearchT3Store {
   }
 
   /** The row is durable before the caller touches the network, so a crash mid-launch leaves a task to reconcile, never a lost thread. */
-  createTask(input: { botId: string; environmentId: string; projectId: string; sessionEpoch: string; title: string; pendingMessage: string }): ResearchTask {
+  createTask(input: { botId: string; environmentId: string; projectId: string; sessionEpoch: string; title: string; pendingMessage: string; runtimeMode: T3RuntimeMode; effectiveRuntimeMode: T3RuntimeMode }): ResearchTask {
     this.writable();
     const id = `rt_${randomBytes(8).toString("hex")}`, at = this.now();
     const task: ResearchTask = { id, botId: input.botId, environmentId: input.environmentId, projectId: input.projectId, clientRequestId: `omb-${id}`,
-      sessionEpoch: input.sessionEpoch, title: input.title, status: "pending-launch", createdAt: at, updatedAt: at, pendingMessage: input.pendingMessage };
+      sessionEpoch: input.sessionEpoch, title: input.title, status: "pending-launch", createdAt: at, updatedAt: at, pendingMessage: input.pendingMessage,
+      ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}), ...(input.effectiveRuntimeMode ? { effectiveRuntimeMode: input.effectiveRuntimeMode } : {}) };
     const next = [...this.tasks, task], bytes = Buffer.byteLength(JSON.stringify({ version: 1, tasks: next }));
     if (next.length > MAX_TASKS || bytes > MAX_LEDGER_BYTES) {
-      throw new ResearchError("ledger_full", `The research task ledger is full (${this.tasks.length} tasks). The owner can free space with POST /api/research-t3/tasks/prune (finished tasks) and POST /api/research-t3/tasks/<taskId>/abandon (launches of unknown outcome).`);
+      throw new ResearchError("ledger_full", `The research task ledger is full (${this.tasks.length} tasks). The owner can free space with POST /api/research-t3/tasks/prune (finished tasks) and POST /api/research-t3/tasks/<taskId>/release-tracking (unknown launches).`);
     }
     this.persistTasks(next);
     return { ...task };

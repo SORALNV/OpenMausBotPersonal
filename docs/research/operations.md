@@ -91,9 +91,9 @@ Run the CLI from the repository root: `node scripts/research-t3/cli.mjs <command
 
    Create a Project whose root is `~/research-t3-workspace` (or a folder inside it).
 
-6. **Connect from OpenMausBot.** In Bot settings, Research T3: connection URL `http://127.0.0.1:3774`, choose the access
-   level, connect, pick the Project, and bind the Bot. OpenMausBot pins the environment id from step 4 and refuses
-   any other server, including the development T3 on 3773.
+6. **Connect from OpenMausBot.** In Bot settings, Research T3: connection URL `http://127.0.0.1:3774`, choose the
+   OAuth access ceiling, connect, pick the Project, choose that Bot's T3 runtime mode and save. OpenMausBot pins the
+   environment id from step 4 and refuses any other server, including the development T3 on 3773.
 
 ## Day to day
 
@@ -132,16 +132,19 @@ and the Bot never approve it. The owner opens the research T3 UI (pairing URL fr
 `http://127.0.0.1:3774`), opens the thread inside the Project, and answers the pending approval or question there. The next
 `get_task_status` reflects the new state.
 
-The access level chosen at connect time caps what the Bot can launch: `read-only`, `approval-required`,
-`auto-accept-edits`, `auto`, `full-access`. A thread cannot be launched above that level. Choose the lowest level that
-fits; with `approval-required` most work will wait for you.
+The OAuth grant is a connector-wide ceiling. Each Bot also has a runtime mode: `approval-required`, `auto-accept-edits`,
+`auto` or `full-access`. The launch uses the stricter of the Bot mode, the saved OAuth ceiling and the issued OAuth
+grant; `read-only` refuses task creation. T3 Code and the selected harness/provider can impose stricter limits and remain
+authoritative. Use `approval-required` until the owner deliberately changes a Bot's mode.
 
 ## The 30-day token
 
 The MCP access token OpenMausBot obtains lasts 2,592,000 seconds (30 days) and cannot be refreshed. Reconnect from Bot
 settings before it expires (day 25 is a good habit). A reconnect starts a new OAuth session, which resets the
-`clientRequestId` namespace: do not reconnect while a task is `unknown` or a launch is in doubt, because a retry
-could then create a second thread. Stopping, restarting or reinstalling the server does not invalidate the token; wiping
+`clientRequestId` namespace. Reconcile an unknown task first or release OpenMausBot tracking before reconnecting. A
+released task stays `unknown`, loses its stored retry payload and may still be running in T3; release does not interrupt
+it. OpenMausBot never auto-retries an unknown launch. An owner retry is available only under the original OAuth epoch
+and reuses the same request id after a read-only T3 thread-list check. Stopping, restarting or reinstalling the server does not invalidate the token; wiping
 `~/.t3-research` does (new environment id).
 
 ## Updating
@@ -199,3 +202,18 @@ and a fake HTTP server. Specifically unverified:
 ever executed, an injected launchctl whose calls are asserted, and a fake HTTP server. It covers plist content, the dry-run
 default, refusal of port 3773 and the development base dir and label, environment scrubbing, status output, and that the dev
 T3 (its directory, label and port) is never touched.
+
+## Deployment and rollback
+
+Phase 1 has not been deployed. No production launchd job, OpenMausBot installation, development T3 configuration or existing user data was changed during validation. Do not treat the staged signed app as an installed release.
+
+Before a separately approved deployment:
+
+1. Save a copy of the current Personal app bundle and back up the OpenMausBot data directory using its normal shutdown/backup procedure. Keep the Research T3 base directory and its `environmentId` intact; it is a separate state store.
+2. Record the current app version, Research T3 version/environment id, bound Bot/Project IDs, and any `unknown` tasks. Reconcile unknown launches before changing OAuth sessions; releasing OpenMausBot tracking never stops a T3 Thread.
+3. Install only the reviewed Personal build with the existing Personal packaging/runtime update mechanism. Do not point the connector at the development T3 and do not register the launchd plist until the owner approves the service change.
+4. Recheck the Research T3 environment id, project binding, task list, app signature and companion connection after installation.
+
+For app-only rollback, restore the saved Personal app version using the existing Personal runtime/update mechanism. Preserve OpenMausBot data and the Research T3 base directory so task history, OAuth epoch and environment identity remain available. If a later app version changes the Research T3 settings schema, first confirm its migration supports downgrade; do not overwrite or delete the data files to force a rollback. An app rollback does not stop active T3 Threads. Stopping Research T3 is a separate, owner-approved service operation. Since no production service was installed for this Phase 1 review, there is currently no production launchd state to roll back.
+
+The limited regression comparison, exact checks run, and current Phase 1 handoff items are in [phase1-final-validation.md](phase1-final-validation.md).

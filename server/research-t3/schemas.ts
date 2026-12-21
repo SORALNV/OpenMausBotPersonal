@@ -11,9 +11,14 @@ export const MAX_TASKS = 5000;
 /** The ledger stays well below the size the loader accepts, so a full ledger is refused cleanly instead of becoming unreadable. */
 export const MAX_LEDGER_BYTES = 6_000_000;
 
-export const ACCESS_LEVELS = ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const;
-export const accessSchema = z.enum(ACCESS_LEVELS);
-export type AccessLevel = z.infer<typeof accessSchema>;
+export const OAUTH_ACCESS_LEVELS = ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const;
+export const oauthAccessSchema = z.enum(OAUTH_ACCESS_LEVELS);
+export type OAuthAccessLevel = z.infer<typeof oauthAccessSchema>;
+
+/** T3 Code 0.1.16's t3_thread_launch runtimeMode enum. Read-only is an OAuth client ceiling, not a thread mode. */
+export const T3_RUNTIME_MODES = ["approval-required", "auto-accept-edits", "auto", "full-access"] as const;
+export const runtimeModeSchema = z.enum(T3_RUNTIME_MODES);
+export type T3RuntimeMode = z.infer<typeof runtimeModeSchema>;
 
 export const TASK_STATUSES = ["pending-launch", "accepted", "running", "waiting-input", "completed", "failed", "stopped", "unknown"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -33,9 +38,9 @@ const stamp = z.number().int().nonnegative();
 export const modelSelectionSchema = z.strictObject({ instanceId: text(120), model: text(200) });
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;
 
-export const connectionSchema = z.strictObject({
+const connectionFields = {
   baseUrl: text(200),
-  access: accessSchema,
+  oauthAccess: oauthAccessSchema,
   baseDir: text(1000),
   environmentId: text(200).optional(),
   serverVersion: text(100).optional(),
@@ -44,8 +49,15 @@ export const connectionSchema = z.strictObject({
   t3Binary: text(1000).optional(),
   createdAt: stamp,
   updatedAt: stamp,
-});
+};
+export const connectionSchema = z.strictObject(connectionFields);
 export type Connection = z.infer<typeof connectionSchema>;
+
+const { oauthAccess: _oauthAccess, ...legacyConnectionFields } = connectionFields;
+const legacyConnectionSchema = z.strictObject({
+  ...legacyConnectionFields,
+  access: oauthAccessSchema,
+}).transform(({ access, ...connection }) => ({ ...connection, oauthAccess: access }));
 
 export const DISABLED_REASONS = ["unbound", "bot-deleted", "project-gone", "environment-changed"] as const;
 export type DisabledReason = (typeof DISABLED_REASONS)[number];
@@ -55,6 +67,7 @@ export const bindingSchema = z.strictObject({
   environmentId: text(200),
   projectId: text(300),
   workspacePath: text(4096),
+  runtimeMode: runtimeModeSchema,
   enabled: z.boolean(),
   disabledReason: z.enum(DISABLED_REASONS).optional(),
   createdAt: stamp,
@@ -63,18 +76,22 @@ export const bindingSchema = z.strictObject({
 });
 export type Binding = z.infer<typeof bindingSchema>;
 
-export const settingsFileSchema = z.strictObject({
-  version: z.literal(1),
-  connection: connectionSchema.nullable(),
-  bindings: z.array(bindingSchema).max(500),
-});
+const legacyBindingSchema = z.strictObject({
+  botId: text(160), environmentId: text(200), projectId: text(300), workspacePath: text(4096), enabled: z.boolean(),
+  disabledReason: z.enum(DISABLED_REASONS).optional(), createdAt: stamp, updatedAt: stamp, revision: z.number().int().min(1),
+}).transform((binding) => ({ ...binding, runtimeMode: "approval-required" as const }));
+
+export const settingsFileSchema = z.union([
+  z.strictObject({ version: z.literal(2), connection: connectionSchema.nullable(), bindings: z.array(bindingSchema).max(500) }),
+  z.strictObject({ version: z.literal(1), connection: z.union([connectionSchema, legacyConnectionSchema]).nullable(), bindings: z.array(z.union([bindingSchema, legacyBindingSchema])).max(500) }),
+]).transform((file) => ({ ...file, version: 2 as const }));
 export type SettingsFile = z.infer<typeof settingsFileSchema>;
 
 export const credentialsSchema = z.strictObject({
   accessToken: z.string().regex(/^[\w.~+/=-]{20,4096}$/u),
   expiresAt: stamp,
   issuedAt: stamp,
-  access: accessSchema,
+  oauthAccess: oauthAccessSchema,
   environmentId: text(200),
   baseUrl: text(200),
   /** Names the OAuth session the token belongs to: T3 scopes clientRequestId per session, so a new one is a new namespace. */
@@ -82,7 +99,15 @@ export const credentialsSchema = z.strictObject({
 });
 export type Credentials = z.infer<typeof credentialsSchema>;
 
-export const credentialsFileSchema = z.strictObject({ version: z.literal(1), credentials: credentialsSchema.nullable() });
+const legacyCredentialsSchema = z.strictObject({
+  accessToken: z.string().regex(/^[\w.~+/=-]{20,4096}$/u), expiresAt: stamp, issuedAt: stamp, access: oauthAccessSchema,
+  environmentId: text(200), baseUrl: text(200), epoch: z.string().regex(/^[0-9a-f]{16}$/u),
+}).transform(({ access, ...credentials }) => ({ ...credentials, oauthAccess: access }));
+
+export const credentialsFileSchema = z.union([
+  z.strictObject({ version: z.literal(2), credentials: credentialsSchema.nullable() }),
+  z.strictObject({ version: z.literal(1), credentials: z.union([credentialsSchema, legacyCredentialsSchema]).nullable() }),
+]).transform((file) => ({ ...file, version: 2 as const }));
 export type CredentialsFile = z.infer<typeof credentialsFileSchema>;
 
 export const taskSchema = z.strictObject({
@@ -105,6 +130,15 @@ export const taskSchema = z.strictObject({
   note: z.string().max(400).optional(),
   /** Set when the owner declared a launch of unknown outcome abandoned; the status is then failed. */
   abandonedAt: stamp.optional(),
+  /** The owner stopped tracking an unknown launch here; this never means the T3 thread was stopped. */
+  trackingReleasedAt: stamp.optional(),
+  /** The owner may retry only by explicitly asking to reuse the original T3 request id in the same OAuth session. */
+  ownerRetryCount: z.number().int().nonnegative().optional(),
+  lastOwnerRetryAt: stamp.optional(),
+  /** Requested Bot mode and its OAuth-capped launch mode, kept separately from provider/harness enforcement. */
+  runtimeMode: runtimeModeSchema.optional(),
+  effectiveRuntimeMode: runtimeModeSchema.optional(),
+  t3RuntimeMode: runtimeModeSchema.optional(),
   /** Kept only while no thread is known, so the same launch can be repeated with the same clientRequestId. */
   pendingMessage: z.string().max(MAX_INSTRUCTIONS + 500).optional(),
 });
@@ -115,7 +149,7 @@ export type TasksFile = z.infer<typeof tasksFileSchema>;
 
 export const settingsInputSchema = z.strictObject({
   baseUrl: z.string().optional(),
-  access: accessSchema.optional(),
+  oauthAccess: oauthAccessSchema.optional(),
   baseDir: z.string().optional(),
   modelSelection: modelSelectionSchema.nullable().optional(),
 });

@@ -51,6 +51,7 @@ export function schemaProblem(schema: JsonSchema, value: unknown, path = "", top
 export interface FakeProject { id: string; title: string; workspaceRoot: string; deletedAt?: string | null }
 export interface FakeThread {
   threadId: string; projectId: string; title: string; status: string; waitingForInput: boolean; pendingRequestCount: number;
+  runtimeMode?: string;
   /** Status of the thread's newest run; null when it has none. Follows `status` unless the thread is idle. */
   runStatus: string | null;
   clientKey: string; items: Array<{ position: number; type: string; createdBy: string; text: string }>; createdAt: string;
@@ -261,12 +262,14 @@ export class FakeT3 {
       }
       case "t3_thread_launch": {
         if (token.access === "read-only") return fail("capability_denied", "This credential is read-only.");
+        const runtimeRank: Record<string, number> = { "approval-required": 0, "auto-accept-edits": 1, auto: 2, "full-access": 3 };
+        if (runtimeRank[String(args.runtimeMode)] === undefined || runtimeRank[String(args.runtimeMode)]! > runtimeRank[token.access]!) return fail("runtime_mode_escalation_denied", "The requested thread mode exceeds this OAuth grant.");
         if (!project(args.projectId)) return fail("invalid_request", "The project was not found.");
         if (typeof args.title !== "string") return fail("invalid_request", "title is required.");
         const key = `${token.id}:${String(args.clientRequestId ?? "")}`;
         const existing = args.clientRequestId ? [...this.threads.values()].find((thread) => thread.clientKey === key) : undefined;
         const thread = existing ?? this.createThread(args, key);
-        return { data: { threadId: thread.threadId, link: null, projectId: thread.projectId, modelSelection: args.modelSelection ?? { instanceId: "fake", model: "fake-model" }, runId: "run-1", status: thread.status } };
+        return { data: { threadId: thread.threadId, link: null, projectId: thread.projectId, modelSelection: args.modelSelection ?? { instanceId: "fake", model: "fake-model" }, runId: "run-1", status: thread.status, runtimeMode: thread.runtimeMode } };
       }
       case "t3_thread_read": {
         const thread = this.threads.get(String(args.threadId));
@@ -292,7 +295,8 @@ export class FakeT3 {
 
   private createThread(args: Record<string, unknown>, key: string): FakeThread {
     const threadId = `mcp:launch:${createHash("sha256").update(`${key}:${this.threads.size}`).digest("hex").slice(0, 32)}`;
-    const thread: FakeThread = { threadId, projectId: String(args.projectId), title: String(args.title), status: this.launchStatus, waitingForInput: false, pendingRequestCount: 0, runStatus: this.launchStatus === "idle" ? null : this.launchStatus, clientKey: key,
+    const thread: FakeThread = { threadId, projectId: String(args.projectId), title: String(args.title), status: this.launchStatus, waitingForInput: false, pendingRequestCount: 0,
+      ...(typeof args.runtimeMode === "string" ? { runtimeMode: args.runtimeMode } : {}), runStatus: this.launchStatus === "idle" ? null : this.launchStatus, clientKey: key,
       items: typeof args.message === "string" ? [{ position: 0, type: "message", createdBy: "user", text: args.message }] : [], createdAt: new Date().toISOString() };
     this.threads.set(threadId, thread);
     return thread;
@@ -300,7 +304,7 @@ export class FakeT3 {
 
   private threadSummary(thread: FakeThread) {
     return { threadId: thread.threadId, projectId: thread.projectId, title: thread.title, link: null, createdBy: "agent", creationSource: "mcp", status: thread.status, latestRunId: null,
-      waitingForInput: thread.waitingForInput, pendingRequestCount: thread.pendingRequestCount, updatedAt: thread.createdAt };
+      waitingForInput: thread.waitingForInput, pendingRequestCount: thread.pendingRequestCount, updatedAt: thread.createdAt, ...(thread.runtimeMode ? { runtimeMode: thread.runtimeMode } : {}) };
   }
 }
 

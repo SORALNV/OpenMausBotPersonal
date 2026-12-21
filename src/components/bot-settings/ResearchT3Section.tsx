@@ -9,23 +9,25 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { Select } from "../Select";
 import { inputCls } from "./field";
 
-const ACCESS_LEVELS = [
+const OAUTH_ACCESS_LEVELS = [
   ["read-only", "researchT3.access.readOnly"],
   ["approval-required", "researchT3.access.approvalRequired"],
   ["auto-accept-edits", "researchT3.access.autoAcceptEdits"],
   ["auto", "researchT3.access.auto"],
   ["full-access", "researchT3.access.fullAccess"],
 ] as const satisfies ReadonlyArray<readonly [string, LocaleKey]>;
-type AccessLevel = (typeof ACCESS_LEVELS)[number][0];
+type OAuthAccessLevel = (typeof OAUTH_ACCESS_LEVELS)[number][0];
+const RUNTIME_MODES = OAUTH_ACCESS_LEVELS.filter(([id]) => id !== "read-only");
+type RuntimeMode = (typeof RUNTIME_MODES)[number][0];
 
 interface Connection {
   baseUrl: string;
-  access: AccessLevel;
+  oauthAccess: OAuthAccessLevel;
   environmentId: string | null;
   serverVersion: string | null;
   modelSelection: { instanceId: string; model: string } | null;
   connected: boolean;
-  grantedAccess: string | null;
+  grantedOAuthAccess: string | null;
   credentialExpiresAt: number | null;
   expiringSoon: boolean;
   needsReconnect: boolean;
@@ -33,15 +35,16 @@ interface Connection {
 interface Snapshot {
   available: boolean;
   unavailableReason?: string;
-  defaults: { baseUrl: string; access: AccessLevel };
+  defaults: { baseUrl: string; oauthAccess: OAuthAccessLevel };
   connection: Connection | null;
   tasks: { unknown: number; pendingLaunch: number };
 }
-interface Binding { projectId: string; workspacePath: string; enabled: boolean; disabledReason?: string; revision: number }
+interface Binding { projectId: string; workspacePath: string; runtimeMode: RuntimeMode; enabled: boolean; disabledReason?: string; revision: number }
 interface Project { id: string; title: string; archived: boolean; boundBotId: string | null }
-interface Draft { baseUrl: string; access: AccessLevel; instanceId: string; model: string }
+interface Draft { baseUrl: string; oauthAccess: OAuthAccessLevel; instanceId: string; model: string }
+interface OwnerTask { taskId: string; title: string; projectId: string; status: string; t3Status?: string; hasThread: boolean; retryable: boolean; trackingReleased: boolean; error?: string }
 /** What the owner is asked to confirm before connect or disconnect goes ahead; each flag is sent back as the server names it. */
-interface Confirm { action: "connect" | "disconnect"; environment: boolean; launches: boolean }
+interface Confirm { action: "connect" | "disconnect"; environment: boolean }
 
 const ERROR_KEYS: Record<string, LocaleKey> = {
   owner_required: "researchT3.error.ownerRequired",
@@ -56,6 +59,7 @@ const ERROR_KEYS: Record<string, LocaleKey> = {
   invalid_base_url: "researchT3.error.invalidBaseUrl",
   store_unavailable: "researchT3.error.storeUnavailable",
   launch_outstanding: "researchT3.error.launchOutstanding",
+  capability_denied: "researchT3.error.capabilityDenied",
   environment_mismatch: "researchT3.error.environmentMismatch",
   unreachable: "researchT3.error.connectionFailed",
   timeout: "researchT3.error.connectionFailed",
@@ -88,7 +92,7 @@ function problem(error: unknown): string {
 }
 
 const accessLabel = (level: string) => {
-  const entry = ACCESS_LEVELS.find(([id]) => id === level);
+  const entry = OAUTH_ACCESS_LEVELS.find(([id]) => id === level);
   return entry ? t(entry[1]) : level;
 };
 const short = (id: string) => (id.length > 12 ? `${id.slice(0, 8)}…` : id);
@@ -132,6 +136,10 @@ function Notice({ tone, children }: { tone: "error" | "status"; children: ReactN
 function ResearchT3({ botId }: { botId: string }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [binding, setBinding] = useState<Binding | null | undefined>(undefined);
+  const [runtimeModeDraft, setRuntimeModeDraft] = useState<RuntimeMode | null>(null);
+  const [ownerTasks, setOwnerTasks] = useState<OwnerTask[]>([]);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [taskBusy, setTaskBusy] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
@@ -155,7 +163,8 @@ function ResearchT3({ botId }: { botId: string }) {
       setSnapshot(next);
       if (!next.available) return;
       const bound = await api<{ binding: Binding | null }>(`/api/bots/${botId}/research-binding`);
-      if (alive.current) setBinding(bound.binding ?? null);
+      const taskState = await api<{ tasks: OwnerTask[] }>(`/api/bots/${botId}/research-tasks`);
+      if (alive.current) { setBinding(bound.binding ?? null); setRuntimeModeDraft(null); setOwnerTasks(taskState.tasks); }
     } catch (error) {
       if (alive.current) setLoadError(problem(error));
     }
@@ -179,7 +188,7 @@ function ResearchT3({ botId }: { botId: string }) {
 
   const stored: Draft = {
     baseUrl: snapshot?.connection?.baseUrl ?? snapshot?.defaults.baseUrl ?? "",
-    access: snapshot?.connection?.access ?? snapshot?.defaults.access ?? "approval-required",
+    oauthAccess: snapshot?.connection?.oauthAccess ?? snapshot?.defaults.oauthAccess ?? "approval-required",
     instanceId: snapshot?.connection?.modelSelection?.instanceId ?? "",
     model: snapshot?.connection?.modelSelection?.model ?? "",
   };
@@ -207,7 +216,7 @@ function ResearchT3({ botId }: { botId: string }) {
       method: "PUT",
       body: JSON.stringify({
         baseUrl: form.baseUrl.trim(),
-        access: form.access,
+        oauthAccess: form.oauthAccess,
         modelSelection: form.instanceId.trim() ? { instanceId: form.instanceId.trim(), model: form.model.trim() } : null,
       }),
     });
@@ -215,18 +224,15 @@ function ResearchT3({ botId }: { botId: string }) {
     return t("researchT3.settings.saved");
   });
 
-  const flagsOf = (current: Confirm | null) => ({
-    ...(current?.environment ? { confirmEnvironmentChange: true } : {}),
-    ...(current?.launches ? { acknowledgeUnknownLaunches: true } : {}),
-  });
+  const flagsOf = (current: Confirm | null) => current?.environment ? { confirmEnvironmentChange: true } : {};
   const run = (action: "connect" | "disconnect", current: Confirm | null = null) => guarded(action, "connection", async () => {
     const next = await post(`/api/research-t3/${action}`, flagsOf(current), action === "connect" ? 90_000 : 30_000);
     if (alive.current) { setSnapshot(next); setConfirm(null); }
     return t(action === "connect" ? "researchT3.connection.connectedNow" : "researchT3.connection.disconnected");
   }, (error) => {
     const code = codeOf(error);
-    if (code !== "environment_mismatch" && code !== "launch_outstanding") { setConfirm(null); return false; }
-    setConfirm({ ...(current ?? { action, environment: false, launches: false }), action, [code === "launch_outstanding" ? "launches" : "environment"]: true });
+    if (code !== "environment_mismatch") { setConfirm(null); return false; }
+    setConfirm({ ...(current ?? { action, environment: false }), action, environment: true });
     return true;
   });
 
@@ -238,6 +244,7 @@ function ResearchT3({ botId }: { botId: string }) {
   });
 
   const selected = picked !== undefined ? picked : binding?.enabled ? binding.projectId : null;
+  const runtimeMode: RuntimeMode = runtimeModeDraft ?? binding?.runtimeMode ?? "approval-required";
   const reload = async () => {
     await load();
     if (alive.current) { setPicked(undefined); void loadProjects(); }
@@ -245,9 +252,9 @@ function ResearchT3({ botId }: { botId: string }) {
   const saveBinding = () => guarded("bind", "binding", async () => {
     const answer = await api<{ binding: Binding }>(`/api/bots/${botId}/research-binding`, {
       method: "PUT",
-      body: JSON.stringify({ projectId: selected, expectedRevision: binding?.revision ?? 0 }),
+      body: JSON.stringify({ projectId: selected, expectedRevision: binding?.revision ?? 0, runtimeMode }),
     });
-    if (alive.current) { setBinding(answer.binding); setPicked(undefined); void loadProjects(); }
+    if (alive.current) { setBinding(answer.binding); setRuntimeModeDraft(null); setPicked(undefined); void loadProjects(); }
     return t("researchT3.binding.saved");
   }, (error) => {
     const code = codeOf(error);
@@ -261,6 +268,23 @@ function ResearchT3({ botId }: { botId: string }) {
     if (alive.current) { setBinding(answer.binding); setPicked(undefined); void loadProjects(); }
     return t("researchT3.binding.unbound");
   });
+
+  const taskAction = async (taskId: string, action: "reconcile" | "retry" | "release-tracking") => {
+    const key = `${taskId}:${action}`;
+    if (action === "retry" && !window.confirm(t("researchT3.tasks.confirmRetry"))) return;
+    if (action === "release-tracking" && !window.confirm(t("researchT3.tasks.confirmRelease"))) return;
+    setTaskBusy(key);
+    setTaskError(null);
+    try {
+      await api(`/api/research-t3/tasks/${taskId}/${action}`, { method: "POST", body: "{}", timeoutMs: 30_000 });
+      const next = await api<{ tasks: OwnerTask[] }>(`/api/bots/${botId}/research-tasks`);
+      if (alive.current) setOwnerTasks(next.tasks);
+    } catch (error) {
+      if (alive.current) setTaskError(problem(error));
+    } finally {
+      if (alive.current) setTaskBusy(null);
+    }
+  };
 
   if (loadError && !snapshot) {
     return (
@@ -281,10 +305,9 @@ function ResearchT3({ botId }: { botId: string }) {
 
   const link = snapshot.connection;
   const idle = busy === null;
-  const unknownLaunches = snapshot.tasks.unknown + snapshot.tasks.pendingLaunch;
   const current = binding ?? null;
   const currentTitle = current ? projects?.find((project) => project.id === current.projectId)?.title ?? short(current.projectId) : null;
-  const canBind = connected && selected !== null && (current === null || !current.enabled || current.projectId !== selected);
+  const canBind = connected && selected !== null && (current === null || !current.enabled || current.projectId !== selected || current.runtimeMode !== runtimeMode);
   const spin = (name: string) => busy === name && <Loader2 size={13} className="animate-spin" />;
 
   return (
@@ -297,7 +320,7 @@ function ResearchT3({ botId }: { botId: string }) {
           <Fact data-research-fact="state" label={t("researchT3.connection.state")} value={connected ? t("researchT3.connection.connected") : t("researchT3.connection.notConnected")} />
           {link?.environmentId && <Fact data-research-fact="environment" label={t("researchT3.connection.environment")} value={<span title={link.environmentId}>{short(link.environmentId)}</span>} />}
           {connected && <Fact data-research-fact="version" label={t("researchT3.connection.version")} value={link?.serverVersion ?? t("researchT3.connection.unknown")} />}
-          {connected && link?.grantedAccess && <Fact data-research-fact="granted" label={t("researchT3.connection.granted")} value={accessLabel(link.grantedAccess)} />}
+          {connected && link?.grantedOAuthAccess && <Fact data-research-fact="granted" label={t("researchT3.connection.granted")} value={accessLabel(link.grantedOAuthAccess)} />}
           {connected && link?.credentialExpiresAt != null && <Fact data-research-fact="expires" label={t("researchT3.connection.expires")} value={expiry(link.credentialExpiresAt)} />}
         </div>
         {connected && link?.expiringSoon && <p className="text-[12px] text-warning" data-research-expiring>{t("researchT3.connection.expiringSoon")}</p>}
@@ -306,7 +329,6 @@ function ResearchT3({ botId }: { botId: string }) {
         {confirm && (
           <div role="alertdialog" aria-label={t("researchT3.confirm.title")} className="flex flex-col gap-2 rounded-lg border border-warning/25 bg-warning/5 px-3 py-2 text-[12px] leading-relaxed text-ink-secondary" data-research-confirm>
             {confirm.environment && <p data-research-confirm-environment>{t("researchT3.confirm.environment")}</p>}
-            {confirm.launches && <p data-research-confirm-launches>{t("researchT3.confirm.launches", { count: unknownLaunches })}</p>}
             <div className="flex flex-wrap gap-2">
               <button type="button" className={buttonCls} disabled={!idle} onClick={() => void run(confirm.action, confirm)}>
                 {t(confirm.action === "connect" ? "researchT3.confirm.connect" : "researchT3.confirm.disconnect")}
@@ -339,11 +361,11 @@ function ResearchT3({ botId }: { botId: string }) {
             <div className="mt-1 text-[12px] text-ink-secondary">{t("researchT3.settings.baseUrlHint")}</div>
           </label>
           <label className="block">
-            <div className="mb-1.5 text-[13px] text-ink-secondary">{t("researchT3.settings.access")}</div>
-            <Select className="w-full" aria-label={t("researchT3.settings.access")} value={form.access} disabled={!idle} onChange={(event) => edit({ access: event.target.value as AccessLevel })}>
-              {ACCESS_LEVELS.map(([id, key]) => <option key={id} value={id}>{t(key)}</option>)}
+            <div className="mb-1.5 text-[13px] text-ink-secondary">{t("researchT3.settings.oauthAccess")}</div>
+            <Select className="w-full" aria-label={t("researchT3.settings.oauthAccess")} value={form.oauthAccess} disabled={!idle} onChange={(event) => edit({ oauthAccess: event.target.value as OAuthAccessLevel })}>
+              {OAUTH_ACCESS_LEVELS.map(([id, key]) => <option key={id} value={id}>{t(key)}</option>)}
             </Select>
-            <div className="mt-1 text-[12px] text-ink-secondary">{t("researchT3.settings.accessHint")}</div>
+            <div className="mt-1 text-[12px] text-ink-secondary">{t("researchT3.settings.oauthAccessHint")}</div>
           </label>
           <fieldset className="flex flex-col gap-2" disabled={!idle}>
             <legend className="mb-1.5 text-[13px] text-ink-secondary">{t("researchT3.settings.model")}</legend>
@@ -400,12 +422,48 @@ function ResearchT3({ botId }: { botId: string }) {
           </div>
         )}
 
+        <label className="block">
+          <div className="mb-1.5 text-[13px] text-ink-secondary">{t("researchT3.binding.runtimeMode")}</div>
+          <Select className="w-full" aria-label={t("researchT3.binding.runtimeMode")} value={runtimeMode} disabled={!idle || !connected} onChange={(event) => setRuntimeModeDraft(event.target.value as RuntimeMode)}>
+            {RUNTIME_MODES.map(([id, key]) => <option key={id} value={id}>{t(key)}</option>)}
+          </Select>
+          <div className="mt-1 text-[12px] text-ink-secondary">{t("researchT3.binding.runtimeModeHint")}</div>
+        </label>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={primaryCls} disabled={!idle || !canBind} onClick={() => void saveBinding()}>{spin("bind")}{t(busy === "bind" ? "researchT3.binding.saving" : "researchT3.binding.save")}</button>
           <button type="button" className={buttonCls} disabled={!idle || !current?.enabled} onClick={() => void unbind()}>{spin("unbind")}{t("researchT3.binding.unbind")}</button>
         </div>
         {bindingNote.error && <Notice tone="error">{bindingNote.error}</Notice>}
         {bindingNote.status && <Notice tone="status">{bindingNote.status}</Notice>}
+      </section>
+
+      <section className="flex flex-col gap-3 rounded-xl border border-hairline/40 bg-card p-4" data-research-tasks>
+        <Heading>{t("researchT3.tasks.title")}</Heading>
+        {ownerTasks.length === 0 ? <p className="text-[13px] text-ink-secondary">{t("researchT3.tasks.empty")}</p> : (
+          <div className="flex flex-col gap-3">
+            {ownerTasks.slice(0, 12).map((task) => (
+              <article key={task.taskId} className="flex flex-col gap-1 border-t border-hairline/40 pt-2" data-research-task={task.taskId}>
+                <Fact label={t("researchT3.tasks.state")} value={`${task.title} · ${task.status}${task.t3Status ? ` (${task.t3Status})` : ""}`} />
+                {task.error && <p className="text-[12px] leading-relaxed text-ink-secondary">{task.error}</p>}
+                {task.trackingReleased && <p className="text-[12px] text-warning">{t("researchT3.tasks.released")}</p>}
+                {(task.status === "unknown" || task.status === "pending-launch") && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void taskAction(task.taskId, "reconcile")}>
+                      {taskBusy === `${task.taskId}:reconcile` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.reconcile")}
+                    </button>
+                    {task.retryable && !task.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void taskAction(task.taskId, "retry")}>
+                      {taskBusy === `${task.taskId}:retry` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.retry")}
+                    </button>}
+                    {!task.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void taskAction(task.taskId, "release-tracking")}>
+                      {taskBusy === `${task.taskId}:release-tracking` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.release")}
+                    </button>}
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+        {taskError && <Notice tone="error">{taskError}</Notice>}
       </section>
     </div>
   );

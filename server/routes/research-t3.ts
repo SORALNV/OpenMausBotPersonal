@@ -1,22 +1,24 @@
 import { z } from "zod";
 import { isResearchError, ResearchError } from "../research-t3/errors.ts";
+import { runtimeModeSchema } from "../research-t3/schemas.ts";
 import type { ResearchT3Service } from "../research-t3/service.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
-const connectBody = z.strictObject({ confirmEnvironmentChange: z.boolean().optional(), acknowledgeUnknownLaunches: z.boolean().optional() });
-const disconnectBody = z.strictObject({ acknowledgeUnknownLaunches: z.boolean().optional() });
+const connectBody = z.strictObject({ confirmEnvironmentChange: z.boolean().optional() });
+const disconnectBody = z.strictObject({});
 const pruneBody = z.strictObject({ olderThanDays: z.number().int().min(0).max(3650).optional(), botId: z.string().min(1).max(160).optional() });
-const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expectedRevision: z.number().int().min(0).optional() });
+const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expectedRevision: z.number().int().min(0).optional(), runtimeMode: runtimeModeSchema.optional() });
 
 const binding = (value: ReturnType<ResearchT3Service["bindingFor"]>) => value && ({ botId: value.botId, projectId: value.projectId, workspacePath: value.workspacePath, enabled: value.enabled,
-  ...(value.disabledReason ? { disabledReason: value.disabledReason } : {}), revision: value.revision, createdAt: value.createdAt, updatedAt: value.updatedAt });
+  runtimeMode: value.runtimeMode, ...(value.disabledReason ? { disabledReason: value.disabledReason } : {}), revision: value.revision, createdAt: value.createdAt, updatedAt: value.updatedAt });
 
 /** Owner-only settings for the research T3 integration. Nothing here returns the credential; a Bot has no way to reach it. */
 export function createResearchT3Routes(deps: { service: ResearchT3Service }): RouteHandler {
   const { service } = deps;
   return async ({ req, res, path, method, auth, json, readBody }) => {
     const bound = path.match(/^\/api\/bots\/([\w-]+)\/research-binding$/u);
-    if (path !== "/api/research-t3" && !path.startsWith("/api/research-t3/") && !bound) return PASS;
+    const botTasks = path.match(/^\/api\/bots\/([\w-]+)\/research-tasks$/u);
+    if (path !== "/api/research-t3" && !path.startsWith("/api/research-t3/") && !bound && !botTasks) return PASS;
     if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Owner scope required", code: "owner_required" });
     res.setHeader("Cache-Control", "no-store");
     const body = async <S extends z.ZodType>(schema: S): Promise<z.infer<S>> => {
@@ -32,18 +34,26 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service }): Ro
         if (method === "DELETE") return json(res, 200, { binding: binding(service.unbind(botId)) });
         return json(res, 405, { error: "method not allowed" });
       }
+      if (botTasks) {
+        if (method === "GET") return json(res, 200, service.listOwnerTasks(botTasks[1]!));
+        return json(res, 405, { error: "method not allowed" });
+      }
       if (path === "/api/research-t3") {
         if (method === "GET") return json(res, 200, service.snapshot());
         if (method === "PUT") { service.configure(await readBody(req, 20_000)); return json(res, 200, service.snapshot()); }
         return json(res, 405, { error: "method not allowed" });
       }
       if (method === "POST" && path === "/api/research-t3/connect") { await service.connect(await body(connectBody)); return json(res, 200, service.snapshot()); }
-      if (method === "POST" && path === "/api/research-t3/disconnect") { service.disconnect(await body(disconnectBody)); return json(res, 200, service.snapshot()); }
+      if (method === "POST" && path === "/api/research-t3/disconnect") { await body(disconnectBody); service.disconnect(); return json(res, 200, service.snapshot()); }
       if (method === "GET" && path === "/api/research-t3/projects") return json(res, 200, await service.projects());
       if (method === "GET" && path === "/api/research-t3/tasks") return json(res, 200, service.listAllTasks());
       if (method === "POST" && path === "/api/research-t3/tasks/prune") return json(res, 200, service.pruneTasks(await body(pruneBody)));
-      const abandon = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/abandon$/u);
-      if (method === "POST" && abandon) { await body(z.strictObject({})); return json(res, 200, await service.abandonTask(abandon[1]!)); }
+      const reconcile = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/reconcile$/u);
+      if (method === "POST" && reconcile) { await body(z.strictObject({})); return json(res, 200, await service.reconcileTask(reconcile[1]!)); }
+      const retry = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/retry$/u);
+      if (method === "POST" && retry) { await body(z.strictObject({})); return json(res, 200, await service.retryUnknownTask(retry[1]!)); }
+      const release = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/release-tracking$/u);
+      if (method === "POST" && release) { await body(z.strictObject({})); return json(res, 200, await service.releaseTracking(release[1]!)); }
       if (method === "POST" && path === "/api/research-t3/check") return json(res, 200, { ...(await service.check()), ok: true });
       return json(res, path.startsWith("/api/research-t3/") ? 404 : 405, { error: "not found" });
     } catch (error) {

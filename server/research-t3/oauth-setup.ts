@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readBounded } from "./bounded.ts";
 import { ResearchError, scrub } from "./errors.ts";
-import type { AccessLevel } from "./schemas.ts";
+import type { OAuthAccessLevel } from "./schemas.ts";
 
 /** Runs the t3 CLI: injectable so tests never start a real binary. Resolves with stdout. */
 export type RunCli = (file: string, args: string[], env: Record<string, string>) => Promise<string>;
@@ -31,7 +31,7 @@ export interface OAuthResult { accessToken: string; expiresInSeconds: number }
 const b64u = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 
 /** Headless OAuth 2.1 authorization-code + PKCE against T3's /oauth/mcp endpoints, with the CLI-issued session as approver. */
-export async function runMcpOAuth(input: { baseUrl: string; approverToken: string; access: AccessLevel; fetch?: typeof fetch; timeoutMs?: number }): Promise<OAuthResult> {
+export async function runMcpOAuth(input: { baseUrl: string; approverToken: string; access: OAuthAccessLevel; fetch?: typeof fetch; timeoutMs?: number }): Promise<OAuthResult> {
   const doFetch = input.fetch ?? globalThis.fetch, timeoutMs = input.timeoutMs ?? 15_000;
   const secrets: string[] = [input.approverToken];
   const fail = (what: string): never => { throw new ResearchError("setup_failed", scrub(`T3 authorization failed at ${what}.`, secrets)); };

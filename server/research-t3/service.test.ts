@@ -28,7 +28,7 @@ describe("connecting through the headless OAuth flow", () => {
     expect(run.args).toEqual(["auth", "session", "issue", "--base-dir", f.baseDir, "--ttl", "5m", "--label", "openmausbot-research-setup", "--token-only"]);
     expect(run.file).toBe(join(f.home, ".local/bin/t3"));
     const snap = f.host.service.snapshot();
-    expect(snap.connection).toMatchObject({ connected: true, environmentId: f.fake.environmentId, access: "approval-required", grantedAccess: "approval-required", needsReconnect: false });
+    expect(snap.connection).toMatchObject({ connected: true, environmentId: f.fake.environmentId, oauthAccess: "approval-required", grantedOAuthAccess: "approval-required", needsReconnect: false });
     for (const name of ["research-t3.json", "research-t3-credentials.json"]) expect(lstatSync(join(f.directory, name)).mode & 0o777).toBe(0o600);
     const token = JSON.parse(readFileSync(join(f.directory, "research-t3-credentials.json"), "utf8")).credentials.accessToken as string;
     expect(token.startsWith("mcp.")).toBe(true);
@@ -38,12 +38,13 @@ describe("connecting through the headless OAuth flow", () => {
 
   it("asks for the chosen access level, which caps what the token can do", async () => {
     const f = await setup();
-    await f.host.service.disconnect({ acknowledgeUnknownLaunches: true });
-    f.host.service.configure({ access: "read-only" });
+    await f.host.service.disconnect();
+    f.host.service.configure({ oauthAccess: "read-only" });
     await f.host.service.connect();
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
-    expect(await start(f)).toMatchObject({ status: "failed", error: expect.stringContaining("read-only") });
-    expect(f.fake.launches().length).toBe(1);
+    expect((await refusal(start(f))).code).toBe("capability_denied");
+    expect(f.fake.launches().length).toBe(0);
+    expect(f.host.service.snapshot().tasks.total).toBe(0);
     expect(f.fake.threadsIn("proj-1")).toHaveLength(0);
   });
 
@@ -91,6 +92,15 @@ describe("connecting through the headless OAuth flow", () => {
 });
 
 describe("binding a Bot to a project", () => {
+  it("defaults each binding to supervised approval-required and persists a selected T3 runtime mode", async () => {
+    const f = await setup();
+    const initial = await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    expect(initial.runtimeMode).toBe("approval-required");
+    const selected = await f.host.service.bind("bot-a", { projectId: "proj-1", expectedRevision: initial.revision, runtimeMode: "auto-accept-edits" });
+    expect(selected).toMatchObject({ runtimeMode: "auto-accept-edits", revision: initial.revision + 1 });
+    expect(f.reopen().service.bindingFor("bot-a")).toMatchObject({ runtimeMode: "auto-accept-edits" });
+  });
+
   it("keeps the project's real folder, never changes the Bot's folder, and refuses a missing or non-folder path", async () => {
     const f = await setup();
     const binding = await f.host.service.bind("bot-a", { projectId: "proj-1" });
@@ -170,6 +180,39 @@ describe("binding a Bot to a project", () => {
 });
 
 describe("tasks", () => {
+  it("caps the Bot's requested runtime mode at both the configured and issued OAuth access ceilings", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1", runtimeMode: "full-access" });
+    const task = await start(f);
+    expect(f.fake.launches()[0]!.args.runtimeMode).toBe("approval-required");
+    const saved = JSON.parse(readFileSync(join(f.directory, "research-t3-tasks.json"), "utf8")).tasks[0];
+    expect(saved).toMatchObject({ runtimeMode: "full-access", effectiveRuntimeMode: "approval-required", t3RuntimeMode: "approval-required" });
+    expect(task.status).toBe("running");
+  });
+
+  it("sends the selected runtime mode when the OAuth grant permits it", async () => {
+    const f = await researchFixture(); open.push(f);
+    await f.connect("full-access");
+    await f.host.service.bind("bot-a", { projectId: "proj-1", runtimeMode: "auto-accept-edits" });
+    await start(f);
+    expect(f.fake.launches()[0]!.args.runtimeMode).toBe("auto-accept-edits");
+    expect(JSON.parse(readFileSync(join(f.directory, "research-t3-tasks.json"), "utf8")).tasks[0]).toMatchObject({
+      runtimeMode: "auto-accept-edits", effectiveRuntimeMode: "auto-accept-edits", t3RuntimeMode: "auto-accept-edits",
+    });
+  });
+
+  it("refreshes the T3-enforced mode from the official thread read", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1", runtimeMode: "approval-required" });
+    const task = await start(f);
+    const ledgerPath = join(f.directory, "research-t3-tasks.json");
+    const ledger = JSON.parse(readFileSync(ledgerPath, "utf8")) as { tasks: Array<Record<string, unknown>> };
+    delete ledger.tasks[0]!.t3RuntimeMode;
+    writeFileSync(ledgerPath, JSON.stringify(ledger));
+    const refreshed = await f.reopen().service.call("bot-a", { action: "get_task_status", taskId: task.taskId }) as Record<string, unknown>;
+    expect(refreshed).toMatchObject({ status: "running", runtimeMode: "approval-required", effectiveRuntimeMode: "approval-required", t3RuntimeMode: "approval-required" });
+  });
+
   it("creates a thread in the bound project only and returns at once while the thread keeps running (long-running fixture)", async () => {
     const f = await setup();
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
@@ -304,7 +347,7 @@ describe("tasks", () => {
 });
 
 describe("a launch of unknown outcome", () => {
-  it("records unknown, creates one thread, and a later status retries with the same clientRequestId", async () => {
+  it("records unknown, creates one thread, and a later status reconciles it without retrying", async () => {
     const f = await setup();
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
     f.fake.hook("t3_thread_launch", { dropResponse: true });
@@ -319,6 +362,7 @@ describe("a launch of unknown outcome", () => {
     expect(f.fake.threadsIn("proj-1")).toHaveLength(1);
     const ids = f.fake.launches().map((call) => call.args.clientRequestId);
     expect(new Set(ids).size).toBe(1);
+    expect(f.fake.launches()).toHaveLength(1);
     expect(f.fake.launches().map((call) => call.tokenId).every((id) => id === f.fake.launches()[0]!.tokenId)).toBe(true);
     expect(f.host.service.listTasks("bot-a").tasks).toHaveLength(1);
   });
@@ -336,7 +380,7 @@ describe("a launch of unknown outcome", () => {
     expect(f.fake.threadsIn("proj-1")).toHaveLength(1);
   });
 
-  it("marks a row left pending by a crash unknown after restart and repeats it with its own id", async () => {
+  it("marks a row left pending by a crash unknown after restart and only retries after owner action", async () => {
     const f = await setup();
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
     f.fake.hook("t3_thread_launch", { dropBefore: true });
@@ -346,7 +390,8 @@ describe("a launch of unknown outcome", () => {
     ledger.tasks[0].status = "pending-launch"; writeFileSync(file, JSON.stringify(ledger), { mode: 0o600 });
     const restarted = f.reopen();
     expect(restarted.service.listTasks("bot-a").tasks[0]).toMatchObject({ status: "unknown" });
-    expect(await restarted.service.getTaskStatus("bot-a", first.taskId)).toMatchObject({ status: "running" });
+    expect(await restarted.service.getTaskStatus("bot-a", first.taskId)).toMatchObject({ status: "unknown" });
+    expect(await restarted.service.retryUnknownTask(first.taskId)).toMatchObject({ status: "running" });
     expect(f.fake.threadsIn("proj-1")).toHaveLength(1);
   });
 
@@ -355,7 +400,8 @@ describe("a launch of unknown outcome", () => {
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
     f.fake.hook("t3_thread_launch", { dropResponse: true });
     const first = await start(f);
-    await f.host.service.connect({ acknowledgeUnknownLaunches: true });
+    await f.host.service.releaseTracking(first.taskId);
+    await f.host.service.connect();
     expect(await f.host.service.getTaskStatus("bot-a", first.taskId)).toMatchObject({ status: "running" });
     expect(f.fake.launches()).toHaveLength(1);
     expect(f.fake.threadsIn("proj-1")).toHaveLength(1);
@@ -363,7 +409,8 @@ describe("a launch of unknown outcome", () => {
     f.fake.hook("t3_thread_launch", { dropResponse: true });
     const second = await start(f);
     f.fake.threads.clear();
-    await f.host.service.connect({ acknowledgeUnknownLaunches: true });
+    await f.host.service.releaseTracking(second.taskId);
+    await f.host.service.connect();
     expect(await f.host.service.getTaskStatus("bot-a", second.taskId)).toMatchObject({ status: "unknown" });
     expect(f.fake.launches()).toHaveLength(2);
   });

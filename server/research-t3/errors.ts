@@ -1,12 +1,12 @@
 export type ResearchErrorCode =
   | "store_unavailable" | "not_connected" | "credentials_expired" | "environment_mismatch" | "invalid_base_url" | "invalid_request"
   | "unreachable" | "timeout" | "unauthorized" | "unsupported" | "t3_error" | "too_large" | "setup_failed" | "launch_outstanding"
-  | "project_gone" | "project_taken" | "workspace_invalid" | "no_binding" | "binding_disabled" | "task_not_found" | "conflict" | "not_available" | "ledger_full";
+  | "project_gone" | "project_taken" | "workspace_invalid" | "no_binding" | "binding_disabled" | "task_not_found" | "conflict" | "not_available" | "ledger_full" | "capability_denied";
 
 const STATUS: Record<ResearchErrorCode, number> = {
   store_unavailable: 503, not_connected: 409, credentials_expired: 409, environment_mismatch: 409, invalid_base_url: 400, invalid_request: 400,
   unreachable: 502, timeout: 504, unauthorized: 409, unsupported: 501, t3_error: 502, too_large: 502, setup_failed: 502, launch_outstanding: 409,
-  project_gone: 404, project_taken: 409, workspace_invalid: 400, no_binding: 404, binding_disabled: 409, task_not_found: 404, conflict: 409, not_available: 409, ledger_full: 409,
+  project_gone: 404, project_taken: 409, workspace_invalid: 400, no_binding: 404, binding_disabled: 409, task_not_found: 404, conflict: 409, not_available: 409, ledger_full: 409, capability_denied: 403,
 };
 
 /** An error whose text is safe to show an owner or a model: every producer scrubs secrets before building one. */

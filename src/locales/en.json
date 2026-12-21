@@ -13845,5 +13845,19 @@
   "researchT3.error.invalidBaseUrl": "That address isn't allowed. Use a loopback address with a port from 1024 to 65535, not 3773.",
   "researchT3.error.storeUnavailable": "The saved research settings can't be read, so nothing was changed.",
   "researchT3.error.launchOutstanding": "A started task may not have reached the research server. Check its status before changing this.",
-  "researchT3.error.environmentMismatch": "This address answers as a different environment."
+  "researchT3.error.environmentMismatch": "This address answers as a different environment.",
+  "researchT3.settings.oauthAccess": "OAuth access ceiling",
+  "researchT3.settings.oauthAccessHint": "Maximum access granted to this OpenMausBot connector. Changing it requires connecting again.",
+  "researchT3.binding.runtimeMode": "Thread permission mode for this bot",
+  "researchT3.binding.runtimeModeHint": "Applies to new tasks from this bot. OAuth, research server, and harness restrictions still apply.",
+  "researchT3.tasks.title": "Task tracking",
+  "researchT3.tasks.empty": "No tasks have been handed to the research server from this bot.",
+  "researchT3.tasks.state": "Task",
+  "researchT3.tasks.reconcile": "Check research server",
+  "researchT3.tasks.retry": "Retry with same request ID",
+  "researchT3.tasks.release": "Release OpenMausBot tracking",
+  "researchT3.tasks.confirmRetry": "Check the research server first, then resend the original request with the same clientRequestId. The server may return the existing thread. Continue?",
+  "researchT3.tasks.confirmRelease": "This clears the stored retry payload and stops OpenMausBot tracking. It does not stop or interrupt the research server. Continue?",
+  "researchT3.tasks.released": "OpenMausBot tracking released. The research server may still be running.",
+  "researchT3.error.capabilityDenied": "The OAuth grant does not allow this operation. No task was sent."
 }
