@@ -72,3 +72,29 @@ In the browser fixture, selecting another free Project and saving changed the di
 - Automatic fallback is limited to pre-launch positive capability errors. A failure after T3 accepts a task can reflect partial work and stays a person-reviewed switch. No accepted or unknown task is automatically replayed.
 - Separate Research T3 data directories and pinned Environment IDs are not OS-level isolation. The shared macOS account may share provider credentials and filesystem permissions; separate user/VM isolation remains future operational work.
 - Phase 4 should add compute-resource adapters, experiment job persistence/monitoring, cost/usage adapters and budget approvals behind new server-side boundaries. Keep provider/model handoff and T3 Thread state independent from external job identity; never infer a completed or stopped GPU job from a T3 conversation status. Require idempotent job submission, explicit billing ownership and restart reconciliation before any paid provider integration.
+
+## Follow-up isolated Codex → Claude verification attempt
+
+Date: 2026-12-22 (JST)
+
+The Phase 3 implementation was locally committed first at `f6975fff7764d430bd7a3f6ba66f370353f26158`. A fresh T3 0.1.16 server was then started on `127.0.0.1:3774` with a new temporary base directory and an empty temporary workspace. The server reported Environment ID `d0190047-1052-4265-aa55-f5179a75cc71`. An isolated OpenMausBot fixture completed the `approval-required` OAuth setup against that server and read its Project and provider capabilities. A temporary Project (`926060cf-91ea-47b7-877e-95efe915a19d`) was created in that isolated base directory.
+
+The model-call gate stopped the scenario before any task or Thread was created:
+
+| Preflight | Observed result |
+| --- | --- |
+| Codex | `codex` was available and child-task capable. `gpt-6-luna` was listed; T3 reported five omitted models. Advertised options were `reasoningEffort` (`low`, `medium`, `high`, `xhigh`, `max`), `serviceTier` (`default`, `priority`) and `cyberAccessProgram` (`standard`). |
+| Claude | `claudeAgent` returned `claude-haiku-5-5` metadata and its options (`effort`, `ultracode`), but was unavailable: T3 reported Claude Code was not signed in and the provider was unauthenticated. |
+| Scenario | Stopped before `start_task`, as required when Claude is unavailable. Actual model turns: **0**; T3 launch calls: **0**. No T3 Thread was launched by this scenario, and no Bot binding, task row, handoff package or completion notice was created. No Claude login, alternative model, or retry was attempted. |
+
+This fresh instance's Claude authentication state differs from the earlier isolated inventory above. That older listing is not evidence that Claude is currently runnable. A provider appearing in model metadata does not establish authentication or execution availability.
+
+The temporary T3 process was terminated, port 3774 had no remaining listener, and the entire temporary T3/OMB fixture directory (including its OAuth credential and Project) was removed. The implementation regression results recorded above remain the last code-test run; no source code changed during this follow-up, and tests were not rerun for this documentation-only record.
+
+No client or MCP request was sent to the development T3 at port 3773. The temporary T3 was started with an explicit base directory, and its CLI and the OMB fixture used that same explicit directory and port 3774. However, a before/after metadata snapshot digest of `/Users/sora/.t3/userdata` differed (`09db78fae84f3eed700cb08782b5005ff8ae5232` before versus `22f3f638736a6b5f1a25fcda9ca3a383fa009b28` after). The development T3 remained running, and the initial snapshot stored only the aggregate digest, not per-file metadata, so this difference cannot be attributed. The test did not contact the development T3, but a strict claim that its filesystem metadata remained unchanged is unverified.
+
+### Remaining verification
+
+- The authorized two-turn Codex → Claude scenario remains unrun. It requires Claude Code to be authenticated for the T3 `claudeAgent` provider before a new isolated attempt. This attempt did not change that authentication state.
+- Completion-notice body inclusion, same-Thread provider-switch rejection against a live Thread, real activity/history handoff sanitization, Claude continuation, Thread lineage, and notification routing remain unverified against live model-generated Threads. Their current evidence is the focused fixture coverage recorded above.
+- Before repeating the live scenario, capture a per-file baseline for development T3 data if a strong filesystem non-interference claim is required; do not connect to or mutate that service. Keep the same one-Codex/one-Claude turn cap and stop before any model call unless both providers are positively available.
