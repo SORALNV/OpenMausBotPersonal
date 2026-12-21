@@ -13,12 +13,24 @@ export class FakeOmbStore {
   readonly bots = new Map<string, { id: string; threadId: string }>();
   readonly rooms = new Set<string>();
   readonly tasks = new Map<string, { openedBy?: unknown; botApi?: boolean; routineRunId?: string }>();
+  readonly messages = new Map<string, Array<ReturnType<OmbStore["appendMessage"]>>>();
+  readonly unread = new Set<string>();
   private listeners: Array<(change: Change) => void> = [];
   addBot(id: string, threadId = `${id}-main`): void { this.bots.set(id, { id, threadId }); }
   deleteBot(id: string): void { this.bots.delete(id); for (const listener of this.listeners) listener({ type: "bot.deleted", botId: id } as Change); }
   bot = (id: string) => this.bots.get(id) as ReturnType<OmbStore["bot"]>;
   groupByThread = (threadId: string) => (this.rooms.has(threadId) ? {} : undefined) as ReturnType<OmbStore["groupByThread"]>;
   taskByThread = (botId: string, threadId: string) => this.tasks.get(`${botId}:${threadId}`) as ReturnType<OmbStore["taskByThread"]>;
+  messagesFor = (threadId: string) => (this.messages.get(threadId) ?? []) as ReturnType<OmbStore["messagesFor"]>;
+  appendMessage = (threadId: string, message: Parameters<OmbStore["appendMessage"]>[1]) => {
+    const full = { ...message, id: `fixture-message-${(this.messages.get(threadId)?.length ?? 0) + 1}`, at: Date.now() } as ReturnType<OmbStore["appendMessage"]>;
+    this.messages.set(threadId, [...(this.messages.get(threadId) ?? []), full]);
+    return full;
+  };
+  patchTask = (botId: string, threadId: string, patch: Parameters<OmbStore["patchTask"]>[2]) => {
+    if (patch.unread) this.unread.add(`${botId}:${threadId}`);
+    return null as ReturnType<OmbStore["patchTask"]>;
+  };
   onChange = (listener: (change: Change) => void) => { this.listeners.push(listener); return () => { this.listeners = this.listeners.filter((one) => one !== listener); }; };
 }
 

@@ -48,8 +48,8 @@ describe("who is shown research_t3", () => {
   it("offers one tool with a closed action list and no field for a URL, token, environment, project, thread, runtime mode or binary", () => {
     const [tool] = RESEARCH_T3_TOOLS;
     expect(tool!.inputSchema.additionalProperties).toBe(false);
-    expect(Object.keys(tool!.inputSchema.properties).sort()).toEqual(["action", "after", "instructions", "taskId", "title"]);
-    expect(tool!.inputSchema.properties.action.enum).toEqual(["project_status", "list_tasks", "start_task", "get_task_status", "read_task", "stop_task"]);
+    expect(Object.keys(tool!.inputSchema.properties).sort()).toEqual(["action", "after", "instructions", "message", "taskId", "title"]);
+    expect(tool!.inputSchema.properties.action.enum).toEqual(["project_status", "list_tasks", "start_task", "send_message", "get_task_status", "read_task", "stop_task"]);
   });
 });
 
@@ -106,7 +106,7 @@ describe("a research_t3 call", () => {
     const f = await setup();
     const started = await call(f, { action: "start_task", title: "Study", instructions: "Do it" });
     const taskId = (started.body as { taskId: string }).taskId;
-    const results = [started, await call(f, { action: "project_status" }), await call(f, { action: "list_tasks" }), await call(f, { action: "get_task_status", taskId }),
+    const results = [started, await call(f, { action: "project_status" }), await call(f, { action: "list_tasks" }), await call(f, { action: "send_message", taskId, message: "Add a follow-up note." }), await call(f, { action: "get_task_status", taskId }),
       await call(f, { action: "read_task", taskId }), await call(f, { action: "stop_task", taskId })];
     for (const result of results) expect(result.status).toBe(200);
     const text = JSON.stringify(results);

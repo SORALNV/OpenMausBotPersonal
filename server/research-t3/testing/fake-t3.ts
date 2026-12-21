@@ -1,5 +1,5 @@
 // A fake T3 Code 0.1.16 server for tests: environment identity, the /oauth/mcp authorization-code + PKCE flow, and the
-// /mcp streamable-HTTP endpoint with the seven tools the research integration uses. Shapes follow what an isolated
+// /mcp streamable-HTTP endpoint with the tools the research integration uses. Shapes follow what an isolated
 // probe of T3 Code 0.1.16 returned (structuredContent plus a JSON text part; OrchestratorMcpFailure on isError).
 // It is a fixture: nothing here proves behaviour of a real T3.
 import { createHash, randomBytes } from "node:crypto";
@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import type { RunCli } from "../oauth-setup.ts";
 
 type JsonSchema = { type?: string; properties?: Record<string, JsonSchema>; required?: string[]; enum?: unknown[]; minimum?: number; maximum?: number; maxLength?: number; maxItems?: number; items?: JsonSchema; anyOf?: JsonSchema[] };
-/** The input schemas of the seven tools, as `tools/list` of a real T3 Code 0.1.16 returned them. */
+/** The input schemas of the tools used by this integration, from an isolated T3 Code 0.1.16 `tools/list` response. */
 export const T3_TOOL_SCHEMAS = (JSON.parse(readFileSync(new URL("./t3-0.1.16-tool-schemas.json", import.meta.url), "utf8")) as { tools: Record<string, JsonSchema> }).tools;
 
 /** A small JSON-schema check (the keywords the real schemas use). Returns the first problem, or null. Unknown keys are refused at the top level only, as the real T3 does. */
@@ -54,6 +54,7 @@ export interface FakeThread {
   runtimeMode?: string;
   /** Status of the thread's newest run; null when it has none. Follows `status` unless the thread is idle. */
   runStatus: string | null;
+  latestRunId?: string;
   clientKey: string; items: Array<{ position: number; type: string; createdBy: string; text: string }>; createdAt: string;
 }
 export interface FakeCall { tool: string; args: Record<string, unknown>; tokenId: string; sessionId: string }
@@ -93,6 +94,7 @@ export class FakeT3 {
   private readonly tokens = new Map<string, { id: string; access: string }>();
   private sessions = new Set<string>();
   private readonly hooks = new Map<string, Hook>();
+  private readonly sentRequests = new Map<string, { threadId: string; messageId: string; runId: string; status: string; delivery: string }>();
   private readonly port: number | undefined;
   url = "";
 
@@ -278,8 +280,26 @@ export class FakeT3 {
         const ordered = after === undefined ? [...thread.items].reverse() : thread.items.filter((item) => item.position > after);
         const page = ordered.slice(0, limit);
         const more = ordered.length > page.length;
-        const runs = thread.runStatus === null ? [] : [{ runId: "run-1", ordinal: 1, status: thread.runStatus, providerInstanceId: "fake", model: "fake-model", executedModel: null, requestedAt: thread.createdAt, startedAt: null, completedAt: null }];
+        const runs = thread.runStatus === null ? [] : [{ runId: thread.latestRunId ?? "run-1", ordinal: thread.items.length, status: thread.runStatus, providerInstanceId: "fake", model: "fake-model", executedModel: null, requestedAt: thread.createdAt, startedAt: null, completedAt: null }];
         return { data: { thread: { ...this.threadSummary(thread), activeRunId: null, runCount: runs.length, itemCount: thread.items.length }, recentRuns: runs, items: page.map((item) => ({ ...item, visibility: "local", sourceThreadId: thread.threadId, itemId: `item-${item.position}`, runId: null, messageId: null, creationSource: "mcp", status: "completed", title: null, textTruncated: false, updatedAt: thread.createdAt })), nextPosition: more || after !== undefined ? (page.at(-1)?.position ?? null) : null, hasMore: more } };
+      }
+      case "t3_thread_send": {
+        if (token.access === "read-only") return fail("capability_denied", "This credential is read-only.");
+        const thread = this.threads.get(String(args.threadId));
+        if (!thread) return fail("thread_not_found", `Thread ${String(args.threadId)} is no longer available.`);
+        const requestId = typeof args.clientRequestId === "string" ? args.clientRequestId : "";
+        const key = `${token.id}:${requestId}`;
+        const prior = this.sentRequests.get(key);
+        if (prior) return { data: prior };
+        if (args.mode !== "queue") return fail("invalid_request", "The fake accepts queued messages only.");
+        const messageId = `message-${thread.items.length}`;
+        thread.items.push({ position: thread.items.length, type: "message", createdBy: "user", text: String(args.message) });
+        thread.latestRunId = `run-${thread.items.length}`;
+        thread.runStatus = "queued";
+        thread.status = "queued";
+        const result = { threadId: thread.threadId, messageId, runId: thread.latestRunId, status: thread.status, delivery: "queued" };
+        this.sentRequests.set(key, result);
+        return { data: result };
       }
       case "t3_thread_interrupt": {
         if (token.access === "read-only") return fail("capability_denied", "This credential is read-only.");
@@ -296,14 +316,14 @@ export class FakeT3 {
   private createThread(args: Record<string, unknown>, key: string): FakeThread {
     const threadId = `mcp:launch:${createHash("sha256").update(`${key}:${this.threads.size}`).digest("hex").slice(0, 32)}`;
     const thread: FakeThread = { threadId, projectId: String(args.projectId), title: String(args.title), status: this.launchStatus, waitingForInput: false, pendingRequestCount: 0,
-      ...(typeof args.runtimeMode === "string" ? { runtimeMode: args.runtimeMode } : {}), runStatus: this.launchStatus === "idle" ? null : this.launchStatus, clientKey: key,
+      ...(typeof args.runtimeMode === "string" ? { runtimeMode: args.runtimeMode } : {}), runStatus: this.launchStatus === "idle" ? null : this.launchStatus, latestRunId: "run-1", clientKey: key,
       items: typeof args.message === "string" ? [{ position: 0, type: "message", createdBy: "user", text: args.message }] : [], createdAt: new Date().toISOString() };
     this.threads.set(threadId, thread);
     return thread;
   }
 
   private threadSummary(thread: FakeThread) {
-    return { threadId: thread.threadId, projectId: thread.projectId, title: thread.title, link: null, createdBy: "agent", creationSource: "mcp", status: thread.status, latestRunId: null,
+    return { threadId: thread.threadId, projectId: thread.projectId, title: thread.title, link: null, createdBy: "agent", creationSource: "mcp", status: thread.status, latestRunId: thread.latestRunId ?? null,
       waitingForInput: thread.waitingForInput, pendingRequestCount: thread.pendingRequestCount, updatedAt: thread.createdAt, ...(thread.runtimeMode ? { runtimeMode: thread.runtimeMode } : {}) };
   }
 }

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -10,7 +10,7 @@ import { T3McpClient } from "./mcp-client.ts";
 import { defaultRunCli, issueApproverSession, runMcpOAuth, type RunCli } from "./oauth-setup.ts";
 import {
   DEFAULT_RESEARCH_BASE_URL, MAX_INSTRUCTIONS, MAX_TITLE, runtimeModeSchema, settingsInputSchema, validateBaseUrl,
-  type Binding, type Connection, type OAuthAccessLevel, type ResearchTask, type SettingsInput, type T3RuntimeMode,
+  type Binding, type Connection, type OAuthAccessLevel, type ResearchTask, type SettingsInput, type T3RuntimeMode, type TaskOperation,
 } from "./schemas.ts";
 import type { ResearchT3Store } from "./store.ts";
 import { resolveWorkspacePath } from "./workspace-path.ts";
@@ -21,6 +21,7 @@ export const toolArgsSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("project_status") }),
   z.strictObject({ action: z.literal("list_tasks") }),
   z.strictObject({ action: z.literal("start_task"), title: z.string().trim().min(1).max(MAX_TITLE), instructions: z.string().trim().min(1).max(MAX_INSTRUCTIONS) }),
+  z.strictObject({ action: z.literal("send_message"), taskId, message: z.string().trim().min(1).max(4000) }),
   z.strictObject({ action: z.literal("get_task_status"), taskId }),
   z.strictObject({ action: z.literal("read_task"), taskId, after: z.number().int().min(0).optional() }),
   z.strictObject({ action: z.literal("stop_task"), taskId }),
@@ -38,12 +39,21 @@ export interface ServiceDeps {
   runCli?: RunCli;
   home?: string;
   path?: string;
+  onTaskEvent?: (event: { botId: string; taskId: string; eventKey: string; kind: "running" | "waiting-input" | "completed" | "failed" | "stopped" | "stalled" | "connection"; status: string; threadId?: string; title: string; detail?: string }) => boolean;
 }
 
 const CONTROL = /\p{Cc}/gu;
 const UNRESOLVED_LAUNCH = (task: ResearchTask) => !task.trackingReleasedAt && (task.status === "unknown" || task.status === "pending-launch");
 const UNKNOWN_LAUNCH = (task: ResearchTask) => !task.t3ThreadId && (task.status === "unknown" || task.status === "pending-launch");
 const TERMINAL = new Set<string>(["completed", "failed", "stopped"]);
+const ACTIVE_FOR_SYNC = new Set<string>(["pending-launch", "accepted", "running", "waiting-input", "unknown"]);
+const ACTIVE_FOR_SEND = new Set<string>(["accepted", "running", "completed", "failed", "stopped"]);
+const MAX_FOLLOW_UP = 4000;
+const STALL_MS = 30 * 60_000;
+const POLL_ACTIVE_MS = 30_000;
+const POLL_WAITING_MS = 60_000;
+const POLL_UNKNOWN_MS = 60_000;
+const POLL_ERROR_MAX_MS = 10 * 60_000;
 const MODE_RANK: Record<T3RuntimeMode, number> = { "approval-required": 0, "auto-accept-edits": 1, auto: 2, "full-access": 3 };
 const OAUTH_CAP: Record<OAuthAccessLevel, number> = { "read-only": -1, "approval-required": 0, "auto-accept-edits": 1, auto: 2, "full-access": 3 };
 const modeWithin = (mode: T3RuntimeMode, cap: OAuthAccessLevel): boolean => OAUTH_CAP[cap] >= MODE_RANK[mode];
@@ -80,6 +90,11 @@ export class ResearchT3Service {
       if (task.status === "pending-launch" && !task.t3ThreadId) {
         this.store.patchTask(task.id, { status: "unknown", error: "The server stopped while this launch was in flight; T3 may or may not have started it." });
       }
+      const current = this.store.task(task.id);
+      const operations = current?.operations?.map((operation) => operation.status === "pending-send"
+        ? { ...operation, status: "unknown" as const, updatedAt: this.now(), error: "The server stopped while this message was being sent; T3 may or may not have received it." }
+        : operation);
+      if (current && operations?.some((operation, index) => operation !== current.operations?.[index])) this.store.patchTask(task.id, { operations });
     }
   }
 
@@ -283,9 +298,13 @@ export class ResearchT3Service {
 
   /** Every task, newest first, for the owner. The held instructions are never part of it. */
   listAllTasks() {
+    let epoch: string | undefined;
+    try { epoch = this.deps.connector.currentEpoch(); } catch { /* read-only history controls remain visible */ }
     return { tasks: this.store.allTasks().sort((a, b) => b.createdAt - a.createdAt).slice(0, 500).map((task) => ({
       taskId: task.id, botId: task.botId, projectId: task.projectId, title: task.title, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
-      hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage && !task.trackingReleasedAt && task.effectiveRuntimeMode),
+      ...(task.connectionState ? { connectionState: task.connectionState } : {}), ...(task.lastSyncAt ? { lastSyncAt: new Date(task.lastSyncAt).toISOString() } : {}), ...(task.syncEvidence ? { syncEvidence: task.syncEvidence } : {}),
+      hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage && !task.trackingReleasedAt && task.effectiveRuntimeMode && epoch === task.sessionEpoch
+        && this.store.binding(task.botId)?.enabled && this.store.binding(task.botId)?.environmentId === task.environmentId && this.store.binding(task.botId)?.projectId === task.projectId),
       trackingReleased: Boolean(task.trackingReleasedAt), ...(task.error ? { error: task.error } : {}), ...(task.abandonedAt ? { abandoned: true } : {}),
       createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString() })) };
   }
@@ -293,10 +312,18 @@ export class ResearchT3Service {
   /** Owner view limited to one Bot; instructions, OAuth data and unredacted T3 history are never included. */
   listOwnerTasks(botId: string) {
     if (!this.deps.botExists(botId)) throw new ResearchError("invalid_request", "No such Bot.", { status: 404 });
+    let epoch: string | undefined;
+    try { epoch = this.deps.connector.currentEpoch(); } catch { /* read-only history controls remain visible */ }
     return { tasks: this.store.allTasks().filter((task) => task.botId === botId).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map((task) => ({
       taskId: task.id, title: task.title, projectId: task.projectId, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
       ...(task.runtimeMode ? { runtimeMode: task.runtimeMode } : {}), ...(task.effectiveRuntimeMode ? { effectiveRuntimeMode: task.effectiveRuntimeMode } : {}), ...(task.t3RuntimeMode ? { t3RuntimeMode: task.t3RuntimeMode } : {}),
-      hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage && !task.trackingReleasedAt && task.effectiveRuntimeMode),
+      hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage && !task.trackingReleasedAt && task.effectiveRuntimeMode && epoch === task.sessionEpoch
+        && this.store.binding(task.botId)?.enabled && this.store.binding(task.botId)?.environmentId === task.environmentId && this.store.binding(task.botId)?.projectId === task.projectId),
+      ...(task.connectionState ? { connectionState: task.connectionState } : {}), ...(task.lastSyncAt ? { lastSyncAt: new Date(task.lastSyncAt).toISOString() } : {}), ...(task.syncEvidence ? { syncEvidence: task.syncEvidence } : {}),
+      operations: (task.operations ?? []).map((operation) => ({ operationId: operation.id, status: operation.status, retryable: operation.status === "unknown" && Boolean(operation.message) && !operation.trackingReleasedAt && epoch === operation.sessionEpoch
+        && this.store.binding(task.botId)?.enabled && this.store.binding(task.botId)?.environmentId === task.environmentId && this.store.binding(task.botId)?.projectId === task.projectId,
+        trackingReleased: Boolean(operation.trackingReleasedAt), ...(operation.runId ? { runId: operation.runId } : {}), ...(operation.t3MessageId ? { t3MessageId: operation.t3MessageId } : {}), ...(operation.error ? { error: operation.error } : {}),
+        createdAt: new Date(operation.createdAt).toISOString(), updatedAt: new Date(operation.updatedAt).toISOString() })),
       trackingReleased: Boolean(task.trackingReleasedAt), ...(task.error ? { error: task.error } : {}),
       createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString(),
     })) };
@@ -391,6 +418,9 @@ export class ResearchT3Service {
       taskId: task.id, title: task.title, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
       ...(task.runtimeMode ? { runtimeMode: task.runtimeMode } : {}), ...(task.effectiveRuntimeMode ? { effectiveRuntimeMode: task.effectiveRuntimeMode } : {}), ...(task.t3RuntimeMode ? { t3RuntimeMode: task.t3RuntimeMode } : {}),
       ...(task.lastSeenAt ? { lastSeenAt: new Date(task.lastSeenAt).toISOString() } : {}), createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString(),
+      ...(task.lastSyncAt ? { lastSyncAt: new Date(task.lastSyncAt).toISOString() } : {}), ...(task.syncEvidence ? { syncEvidence: task.syncEvidence } : {}),
+      connectionState: task.connectionState ?? "unknown",
+      operations: (task.operations ?? []).map((operation) => ({ operationId: operation.id, status: operation.status, ...(operation.runId ? { runId: operation.runId } : {}), ...(operation.error ? { error: operation.error } : {}), trackingReleased: Boolean(operation.trackingReleasedAt) })),
       ...(task.error ? { error: task.error } : {}), ...(task.abandonedAt ? { abandoned: true } : {}), ...(task.trackingReleasedAt ? { trackingReleased: true } : {}), ...(note ? { note } : {}),
     };
   }
@@ -408,6 +438,94 @@ export class ResearchT3Service {
       throw new ResearchError("conflict", "This Bot's research binding changed while the request was running. Nothing was sent.");
     }
     return now;
+  }
+
+  private connectionState(error: ResearchError): "connected" | "disconnected" | "unknown" {
+    if (["unreachable", "timeout", "unauthorized", "credentials_expired", "environment_mismatch", "not_connected"].includes(error.code)) return "disconnected";
+    return "unknown";
+  }
+
+  private async emitTaskEvent(task: ResearchTask, event: { key: string; kind: "running" | "waiting-input" | "completed" | "failed" | "stopped" | "stalled" | "connection"; status: string; detail?: string }): Promise<boolean> {
+    if (!this.deps.onTaskEvent || task.trackingReleasedAt) return false;
+    const keys = task.notificationKeys ?? [];
+    const eventKey = createHash("sha256").update(event.key).digest("hex");
+    if (keys.includes(eventKey)) return true;
+    const sent = this.deps.onTaskEvent({ botId: task.botId, taskId: task.id, eventKey, kind: event.kind, status: event.status,
+      ...(task.t3ThreadId ? { threadId: task.t3ThreadId } : {}), title: task.title, ...(event.detail ? { detail: event.detail } : {}) });
+    if (sent) this.store.patchTask(task.id, { notificationKeys: [...keys.slice(-99), eventKey] });
+    return sent;
+  }
+
+  private async statusTransition(before: ResearchTask, after: ResearchTask): Promise<void> {
+    const runKey = after.lastRunId ?? after.t3ThreadId ?? after.id;
+    if (before.status !== after.status || after.notificationPending) {
+      if (after.status === "running" && (before.status !== "running" || after.notificationPending)) {
+        const sent = await this.emitTaskEvent(after, { key: `${runKey}:running`, kind: "running", status: after.status });
+        if (sent && after.notificationPending) this.store.patchTask(after.id, { notificationPending: false });
+      }
+      else if (after.status === "waiting-input") {
+        const sent = await this.emitTaskEvent(after, { key: `${runKey}:waiting-input`, kind: "waiting-input", status: after.status });
+        if (sent && after.notificationPending) this.store.patchTask(after.id, { notificationPending: false });
+      }
+      else if (after.status === "completed" || after.status === "failed" || after.status === "stopped") {
+        let detail: string | undefined;
+        if (after.status === "completed") {
+          try {
+            const { items } = await this.deps.connector.readThread(after, { limit: 3 });
+            const latest = [...items].reverse().find((item) => item.role === "assistant" || item.role === "agent");
+            if (latest?.text) detail = latest.text.slice(0, 1200);
+          } catch { /* a state notice is still useful when the final text is not available */ }
+        }
+        const sent = await this.emitTaskEvent(after, { key: `${runKey}:${after.status}`, kind: after.status, status: after.status, ...(detail ? { detail } : {}) });
+        if (sent && after.notificationPending) this.store.patchTask(after.id, { notificationPending: false });
+      }
+    }
+    if (after.connectionNotificationPending || after.connectionState === "disconnected" && before.connectionState !== "disconnected" || after.connectionState === "connected" && before.connectionState === "disconnected") {
+      const sent = await this.emitTaskEvent(after, { key: `${runKey}:connection:${after.connectionState}:${after.lastSyncAt ?? after.updatedAt}`, kind: "connection", status: after.connectionState ?? "unknown" });
+      if (sent && after.connectionNotificationPending) this.store.patchTask(after.id, { connectionNotificationPending: false });
+    }
+    const changedAt = after.lastStateChangeAt ?? after.createdAt;
+    if ((after.status === "accepted" || after.status === "running") && this.now() - changedAt >= STALL_MS) {
+      await this.emitTaskEvent(after, { key: `${runKey}:stalled`, kind: "stalled", status: after.status });
+    }
+  }
+
+  /** One bounded reconciliation batch. It only reads already tracked tasks and never launches or sends work. */
+  async syncTrackedTasks(limit = 4): Promise<{ checked: number }> {
+    this.available();
+    const at = this.now();
+    const due = this.store.allTasks().filter((task) => {
+      if ((!ACTIVE_FOR_SYNC.has(task.status) && !task.notificationPending) || task.trackingReleasedAt || this.launching.has(task.id)) return false;
+      const binding = this.store.binding(task.botId);
+      if (!binding?.enabled || binding.environmentId !== task.environmentId || binding.projectId !== task.projectId) return false;
+      if (task.notificationPending && TERMINAL.has(task.status)) return at >= (task.nextSyncAt ?? task.lastSyncAt ?? task.createdAt);
+      const interval = task.connectionState === "disconnected" ? Math.min(POLL_ERROR_MAX_MS, 30_000 * 2 ** Math.min(task.syncFailures ?? 0, 5))
+        : task.status === "waiting-input" ? POLL_WAITING_MS : task.status === "unknown" ? POLL_UNKNOWN_MS : POLL_ACTIVE_MS;
+      return at >= (task.nextSyncAt ?? ((task.lastSyncAt ?? task.createdAt) + interval));
+    }).sort((a, b) => (a.nextSyncAt ?? a.createdAt) - (b.nextSyncAt ?? b.createdAt)).slice(0, Math.max(1, Math.min(10, limit)));
+    let checked = 0;
+    for (const candidate of due) {
+      await this.serial(candidate.id, async () => {
+        const task = this.store.task(candidate.id);
+        const binding = task && this.store.binding(task.botId);
+        if (!task || !binding?.enabled || binding.environmentId !== task.environmentId || binding.projectId !== task.projectId || task.trackingReleasedAt) return;
+        const before = task;
+        let after: ResearchTask;
+        try { after = await this.refresh(task); }
+        catch (error) {
+          after = this.store.patchTask(task.id, { status: "unknown", connectionState: "unknown", syncEvidence: "transport-error", lastSyncAt: this.now(),
+            syncFailures: Math.min(20, (task.syncFailures ?? 0) + 1), error: isResearchError(error) ? error.message : "The research T3 state could not be checked." });
+        }
+        const disconnected = after.connectionState === "disconnected";
+        const failureCount = disconnected ? Math.min(20, (after.syncFailures ?? task.syncFailures ?? 0) + (after.syncFailures === task.syncFailures ? 1 : 0)) : 0;
+        const interval = disconnected ? Math.min(POLL_ERROR_MAX_MS, 30_000 * 2 ** Math.min(failureCount, 5))
+          : after.status === "waiting-input" ? POLL_WAITING_MS : after.status === "unknown" ? POLL_UNKNOWN_MS : POLL_ACTIVE_MS;
+        after = this.store.patchTask(after.id, { nextSyncAt: TERMINAL.has(after.status) ? undefined : this.now() + interval, syncFailures: failureCount });
+        await this.statusTransition(before, after);
+        checked += 1;
+      });
+    }
+    return { checked };
   }
 
   async projectStatus(botId: string) {
@@ -429,21 +547,181 @@ export class ResearchT3Service {
    * is read again after every wait and once more right before the request leaves: a launch never goes to a project the Bot is no longer bound to.
    */
   async startTask(botId: string, args: { title: string; instructions: string }, stillActive: () => void = () => {}) {
-    const binding = this.activeBinding(botId);
-    const unresolved = this.store.tasksFor(botId, binding.environmentId, binding.projectId).filter(UNRESOLVED_LAUNCH);
-    if (unresolved.length) throw new ResearchError("launch_outstanding", `A previous task may already be running in the research T3 (${idsOf(unresolved)}). Check or settle it before starting another task.`);
-    const project = await this.deps.connector.readProject(binding.projectId);
-    if (!project) { this.disableIfUnchanged(binding, "project-gone"); throw new ResearchError("project_gone", "The bound research project no longer exists. The binding was disabled."); }
-    const current = this.unchangedBinding(botId, binding);
-    const epoch = this.deps.connector.currentEpoch();
-    const oauthAccess = this.deps.connector.currentOAuthAccess();
-    const effectiveRuntimeMode = cappedMode(current.runtimeMode, oauthAccess, this.store.connection()?.oauthAccess ?? "read-only");
-    if (!effectiveRuntimeMode) throw new ResearchError("capability_denied", "The Research T3 OAuth credential is read-only. No task was created or sent.");
-    stillActive();
-    const title = args.title.replace(CONTROL, " ").trim().slice(0, MAX_TITLE) || "Research task";
-    const task = this.store.createTask({ botId, environmentId: current.environmentId, projectId: current.projectId, sessionEpoch: epoch, title, pendingMessage: args.instructions,
-      runtimeMode: current.runtimeMode, effectiveRuntimeMode });
-    return this.serial(task.id, () => this.launchTask(task, args.instructions, current));
+    const requested = this.activeBinding(botId);
+    return this.serial(`project:${requested.environmentId}:${requested.projectId}`, async () => {
+      const binding = this.unchangedBinding(botId, requested);
+      const unresolved = this.store.tasksFor(botId, binding.environmentId, binding.projectId).filter(UNRESOLVED_LAUNCH);
+      if (unresolved.length) throw new ResearchError("launch_outstanding", `A previous task may already be running in the research T3 (${idsOf(unresolved)}). Check or settle it before starting another task.`);
+      const workspaceBusy = this.store.tasksFor(botId, binding.environmentId, binding.projectId).filter((task) => task.t3ThreadId && !task.trackingReleasedAt
+        && ["accepted", "running", "waiting-input", "unknown"].includes(task.status));
+      if (workspaceBusy.length) throw new ResearchError("conflict", `The bound Project uses one shared workspace and Phase 2 has no verified per-Thread worktree isolation. Finish, stop, or reconcile ${idsOf(workspaceBusy)} before starting another task in this Project.`);
+      const project = await this.deps.connector.readProject(binding.projectId);
+      if (!project) { this.disableIfUnchanged(binding, "project-gone"); throw new ResearchError("project_gone", "The bound research project no longer exists. The binding was disabled."); }
+      const current = this.unchangedBinding(botId, binding);
+      const epoch = this.deps.connector.currentEpoch();
+      const oauthAccess = this.deps.connector.currentOAuthAccess();
+      const effectiveRuntimeMode = cappedMode(current.runtimeMode, oauthAccess, this.store.connection()?.oauthAccess ?? "read-only");
+      if (!effectiveRuntimeMode) throw new ResearchError("capability_denied", "The Research T3 OAuth credential is read-only. No task was created or sent.");
+      stillActive();
+      const title = args.title.replace(CONTROL, " ").trim().slice(0, MAX_TITLE) || "Research task";
+      const task = this.store.createTask({ botId, environmentId: current.environmentId, projectId: current.projectId, sessionEpoch: epoch, title, pendingMessage: args.instructions,
+        runtimeMode: current.runtimeMode, effectiveRuntimeMode });
+      return this.serial(task.id, () => this.launchTask(task, args.instructions, current));
+    });
+  }
+
+  private operationView(operation: TaskOperation) {
+    return { operationId: operation.id, status: operation.status, ...(operation.t3MessageId ? { t3MessageId: operation.t3MessageId } : {}),
+      ...(operation.runId ? { runId: operation.runId } : {}), ...(operation.error ? { error: operation.error } : {}), trackingReleased: Boolean(operation.trackingReleasedAt) };
+  }
+
+  /** Appends a follow-up to the existing Thread. Identical text on the same task has one deterministic, durable operation id. */
+  async sendMessage(botId: string, id: string, rawMessage: string, stillActive: () => void = () => {}) {
+    const initial = this.ownTask(botId, id).task;
+    const message = rawMessage.replace(CONTROL, " ").trim();
+    if (!message || message.length > MAX_FOLLOW_UP) throw new ResearchError("invalid_request", `A follow-up must be 1-${MAX_FOLLOW_UP} characters.`);
+    const messageHash = createHash("sha256").update(message).digest("hex");
+    const operationId = `op_${messageHash.slice(0, 32)}`;
+    return this.serial(initial.id, async () => {
+      let { task, binding } = this.ownTask(botId, id);
+      const prior = (task.operations ?? []).find((operation) => operation.id === operationId);
+      if (prior) {
+        if (prior.messageHash !== messageHash) throw new ResearchError("conflict", "This operation id is already tied to different text.");
+        return { taskId: task.id, title: task.title, ...this.operationView(prior), deduplicated: true };
+      }
+      if (!task.t3ThreadId || task.trackingReleasedAt || task.status === "unknown" || task.status === "pending-launch") throw new ResearchError("conflict", "This task has no confirmed T3 Thread for a follow-up. Reconcile it first; no new Thread was created.");
+      if ((task.operations ?? []).some((operation) => operation.status === "pending-send" || operation.status === "unknown" && !operation.trackingReleasedAt)) {
+        throw new ResearchError("launch_outstanding", "A previous follow-up may already have reached T3. Reconcile or explicitly retry/release that operation before sending another message.");
+      }
+      const observed = await this.refresh(task);
+      await this.statusTransition(task, observed);
+      task = observed;
+      binding = this.unchangedBinding(botId, binding);
+      if (!task.t3ThreadId || task.trackingReleasedAt || task.status === "unknown") throw new ResearchError("conflict", "The existing T3 Thread could not be confirmed. Reconcile it before sending a follow-up.");
+      if (task.status === "waiting-input") throw new ResearchError("conflict", "This Thread has a pending question or approval. The owner must handle it in the Research T3 UI before another message is queued.");
+      if (!ACTIVE_FOR_SEND.has(task.status)) throw new ResearchError("conflict", `A follow-up is not allowed while this task is ${task.status}.`);
+      if ((task.operations?.length ?? 0) >= 50) throw new ResearchError("ledger_full", "This Thread has reached its 50-operation ledger limit. Prune the finished task before sending more follow-ups.");
+      const epoch = this.deps.connector.currentEpoch();
+      stillActive();
+      const operation: TaskOperation = { id: operationId, messageHash, clientRequestId: `${task.clientRequestId}-${operationId}`, sessionEpoch: epoch,
+        status: "pending-send", createdAt: this.now(), updatedAt: this.now(), message };
+      this.store.patchTask(task.id, { operations: [...(task.operations ?? []), operation] });
+      try {
+        const sent = await this.deps.connector.sendMessage(task, message, operation.clientRequestId, () => { stillActive(); this.unchangedBinding(botId, binding); });
+        const saved = this.store.task(task.id)!;
+        const operations = (saved.operations ?? []).map((one) => one.id === operation.id
+          ? { ...one, status: "accepted" as const, updatedAt: this.now(), t3MessageId: sent.messageId, ...(sent.runId ? { runId: sent.runId } : {}), error: undefined, message: undefined }
+          : one);
+        const updated = this.store.patchTask(task.id, { operations, status: "accepted", t3Status: sent.status, connectionState: "connected", syncEvidence: "send-response",
+          lastSyncAt: this.now(), lastStateChangeAt: this.now(), lastRunId: sent.runId ?? task.lastRunId, nextSyncAt: this.now() + POLL_ACTIVE_MS, syncFailures: 0, error: undefined });
+        return { taskId: task.id, title: task.title, ...this.operationView(updated.operations!.find((one) => one.id === operation.id)!), deduplicated: false, delivery: sent.delivery ?? "queued" };
+      } catch (error) {
+        const outcomeUnknown = !isResearchError(error) || error.outcomeUnknown;
+        const safeError = isResearchError(error) ? error.message : "T3 did not confirm whether the follow-up was received.";
+        const saved = this.store.task(task.id)!;
+        const operations = (saved.operations ?? []).map((one) => one.id === operation.id
+          ? { ...one, status: outcomeUnknown ? "unknown" as const : "failed" as const, updatedAt: this.now(), error: safeError.slice(0, 500), ...(outcomeUnknown ? {} : { message: undefined }) }
+          : one);
+        const updated = this.store.patchTask(task.id, { operations, ...(outcomeUnknown ? { connectionState: isResearchError(error) ? this.connectionState(error) : "unknown" as const, syncEvidence: "transport-error" as const } : {}) });
+        return { taskId: task.id, title: task.title, ...this.operationView(updated.operations!.find((one) => one.id === operation.id)!), deduplicated: false,
+          ...(outcomeUnknown ? { outcomeUnknown: true, note: "Do not repeat this message from the Bot. Use the owner operation controls to reconcile, retry with the same id, or release tracking." } : {}) };
+      }
+    });
+  }
+
+  private findOperation(task: ResearchTask, id: string): TaskOperation {
+    const operation = task.operations?.find((one) => one.id === id);
+    if (!operation) throw new ResearchError("task_not_found", "No such operation for this research task.");
+    return operation;
+  }
+
+  private observedOperation(read: Awaited<ReturnType<ResearchConnector["readThread"]>>, operation: TaskOperation): T3Item | undefined {
+    if (!operation.message) return undefined;
+    return read.items.find((item) => item.role === "user" && !item.truncated && createHash("sha256").update(item.text).digest("hex") === operation.messageHash);
+  }
+
+  /** Owner-only read reconciliation; it never resends a follow-up. */
+  async reconcileOperation(taskIdValue: string, operationId: string) {
+    this.available();
+    if (!TASK_ID.test(taskIdValue) || !/^op_[0-9a-f]{32}$/u.test(operationId)) throw new ResearchError("invalid_request", "That is not a research task and operation id.");
+    return this.serial(taskIdValue, async () => {
+      const task = this.store.task(taskIdValue);
+      if (!task) throw new ResearchError("task_not_found", "No such research task.");
+      const operation = this.findOperation(task, operationId);
+      if (operation.status !== "unknown" && operation.status !== "pending-send") throw new ResearchError("conflict", `This operation is ${operation.status}; it needs no reconciliation.`);
+      if (!task.t3ThreadId) throw new ResearchError("conflict", "The T3 Thread is not known. No follow-up was sent.");
+      const read = await this.deps.connector.readThread(task, { limit: 100 });
+      const found = this.observedOperation(read, operation);
+      if (!found) return { taskId: task.id, ...this.operationView(operation), checked: true, completeHistory: !read.hasMore, outcomeUnknown: true,
+        note: read.hasMore ? "The returned history was incomplete; the operation remains unknown." : "The message was not found in the complete history. It remains unknown until the owner retries with this same request id or releases tracking." };
+      const current = this.store.task(task.id)!;
+      const operations = (current.operations ?? []).map((one) => one.id === operation.id
+        ? { ...one, status: "accepted" as const, updatedAt: this.now(), message: undefined, error: undefined, ...(found.itemId ? { t3MessageId: found.itemId } : {}) }
+        : one);
+      const updated = this.store.patchTask(task.id, { operations, connectionState: "connected", syncEvidence: "thread-read", lastSyncAt: this.now(), syncFailures: 0 });
+      return { taskId: task.id, ...this.operationView(updated.operations!.find((one) => one.id === operation.id)!), checked: true, completeHistory: !read.hasMore };
+    });
+  }
+
+  /** Owner-confirmed same-id retry. An incomplete read or a new OAuth epoch prevents it. */
+  async retryOperation(taskIdValue: string, operationId: string) {
+    this.available();
+    if (!TASK_ID.test(taskIdValue) || !/^op_[0-9a-f]{32}$/u.test(operationId)) throw new ResearchError("invalid_request", "That is not a research task and operation id.");
+    return this.serial(taskIdValue, async () => {
+      let task = this.store.task(taskIdValue);
+      if (!task) throw new ResearchError("task_not_found", "No such research task.");
+      let operation = this.findOperation(task, operationId);
+      if (operation.status !== "unknown" || operation.trackingReleasedAt || !operation.message) throw new ResearchError("conflict", "Only an unreleased follow-up with unknown outcome can be retried.");
+      const retryMessage = operation.message;
+      const binding = this.activeBinding(task.botId);
+      if (binding.environmentId !== task.environmentId || binding.projectId !== task.projectId) throw new ResearchError("conflict", "The Bot is no longer bound to this Thread's Project. No retry was sent.");
+      if (!task.t3ThreadId) throw new ResearchError("conflict", "The T3 Thread is not known. No retry was sent.");
+      if (this.deps.connector.currentEpoch() !== operation.sessionEpoch) throw new ResearchError("launch_outstanding", "This operation belongs to an earlier OAuth session. T3 deduplication cannot be confirmed; inspect it in the Research T3 UI or release tracking.");
+      const read = await this.deps.connector.readThread(task, { limit: 100 });
+      const found = this.observedOperation(read, operation);
+      if (found) {
+        const operations = (task.operations ?? []).map((one) => one.id === operation.id ? { ...one, status: "accepted" as const, updatedAt: this.now(), message: undefined,
+          error: undefined, ...(found.itemId ? { t3MessageId: found.itemId } : {}) } : one);
+        task = this.store.patchTask(task.id, { operations, connectionState: "connected", syncEvidence: "thread-read", lastSyncAt: this.now(), syncFailures: 0 });
+        return { taskId: task.id, ...this.operationView(task.operations!.find((one) => one.id === operation.id)!), reconciled: true, resent: false };
+      }
+      if (read.hasMore) throw new ResearchError("launch_outstanding", "T3 returned incomplete history, so the message cannot be ruled out. It was not resent.");
+      this.unchangedBinding(task.botId, binding);
+      operation = { ...operation, status: "pending-send", updatedAt: this.now(), error: "The owner explicitly retried after T3's complete Thread history did not contain this message." };
+      this.store.patchTask(task.id, { operations: (task.operations ?? []).map((one) => one.id === operation.id ? operation : one) });
+      try {
+        const sent = await this.deps.connector.sendMessage(task, retryMessage, operation.clientRequestId, () => { this.unchangedBinding(task.botId, binding); });
+        const current = this.store.task(task.id)!;
+        const operations = (current.operations ?? []).map((one) => one.id === operation.id ? { ...one, status: "accepted" as const, updatedAt: this.now(), message: undefined,
+          error: undefined, t3MessageId: sent.messageId, ...(sent.runId ? { runId: sent.runId } : {}) } : one);
+        const updated = this.store.patchTask(task.id, { operations, status: "accepted", t3Status: sent.status, connectionState: "connected", syncEvidence: "send-response", lastSyncAt: this.now(),
+          lastStateChangeAt: this.now(), lastRunId: sent.runId ?? task.lastRunId, nextSyncAt: this.now() + POLL_ACTIVE_MS, syncFailures: 0 });
+        return { taskId: task.id, ...this.operationView(updated.operations!.find((one) => one.id === operation.id)!), reconciled: false, resent: true, delivery: sent.delivery ?? "queued" };
+      } catch (error) {
+        const current = this.store.task(task.id)!;
+        const operations = (current.operations ?? []).map((one) => one.id === operation.id ? { ...one, status: "unknown" as const, updatedAt: this.now(),
+          error: (isResearchError(error) ? error.message : "T3 did not confirm the owner retry.").slice(0, 500) } : one);
+        const updated = this.store.patchTask(task.id, { operations, connectionState: isResearchError(error) ? this.connectionState(error) : "unknown", syncEvidence: "transport-error" });
+        return { taskId: task.id, ...this.operationView(updated.operations!.find((one) => one.id === operation.id)!), reconciled: false, resent: true, outcomeUnknown: true };
+      }
+    });
+  }
+
+  /** Releases OMB tracking only. It never interrupts the T3 Thread. */
+  async releaseOperation(taskIdValue: string, operationId: string) {
+    this.available();
+    if (!TASK_ID.test(taskIdValue) || !/^op_[0-9a-f]{32}$/u.test(operationId)) throw new ResearchError("invalid_request", "That is not a research task and operation id.");
+    return this.serial(taskIdValue, async () => {
+      const task = this.store.task(taskIdValue);
+      if (!task) throw new ResearchError("task_not_found", "No such research task.");
+      const operation = this.findOperation(task, operationId);
+      if (operation.status !== "unknown" && operation.status !== "pending-send") throw new ResearchError("conflict", `Only an operation of unknown outcome can be released; this operation is ${operation.status}.`);
+      const releasedAt = operation.trackingReleasedAt ?? this.now();
+      const updated = this.store.patchTask(task.id, { operations: (task.operations ?? []).map((one) => one.id === operation.id
+        ? { ...one, status: "unknown" as const, message: undefined, trackingReleasedAt: releasedAt, updatedAt: this.now(), error: "OpenMausBot tracking was released by the owner. This did not stop or remove the T3 message." }
+        : one) });
+      return { taskId: task.id, ...this.operationView(updated.operations!.find((one) => one.id === operation.id)!), trackingReleased: true, t3Stopped: false };
+    });
   }
 
   private async launchTask(task: ResearchTask, message: string, binding: Binding) {
@@ -472,8 +750,13 @@ export class ResearchT3Service {
   private adopt(id: string, thread: T3Thread): ResearchTask {
     const { status, note } = interpretThread(thread);
     const actualMode = thread.runtimeMode ? runtimeModeSchema.safeParse(thread.runtimeMode) : undefined;
+    const current = this.store.task(id);
+    const at = this.now();
     return this.store.patchTask(id, { t3ThreadId: thread.threadId, status, t3Status: thread.status, ...(actualMode?.success ? { t3RuntimeMode: actualMode.data } : {}),
-      lastSeenAt: this.now(), error: undefined, note, pendingMessage: undefined });
+      lastSeenAt: at, lastSyncAt: at, nextSyncAt: at + POLL_ACTIVE_MS, syncFailures: 0, connectionState: "connected", syncEvidence: "launch-response",
+      ...(current?.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
+      ...(thread.latestRunId ? { lastRunId: thread.latestRunId } : {}), ...(current?.status !== status ? { lastStateChangeAt: at } : {}),
+      ...(status === "running" || status === "waiting-input" || TERMINAL.has(status) ? { notificationPending: true } : {}), error: undefined, note, pendingMessage: undefined });
   }
 
   async getTaskStatus(botId: string, id: string) {
@@ -495,10 +778,19 @@ export class ResearchT3Service {
         : truncated
           ? "T3's thread list was cut short, so the thread could not be ruled in or out."
           : "T3's complete project thread list has no matching thread. The earlier launch is still unknown; only an owner-confirmed same-id retry can reuse it safely.";
-      const updated = this.store.patchTask(task.id, { status: "unknown", error });
+      const at = this.now();
+      const updated = this.store.patchTask(task.id, { status: "unknown", error, connectionState: "connected", syncEvidence: "project-thread-list", lastSyncAt: at, syncFailures: 0,
+        ...(task.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
+        ...(task.status !== "unknown" ? { lastStateChangeAt: at } : {}) });
       return { task: updated, uncertain };
     } catch (error) {
-      const updated = this.store.patchTask(task.id, { status: "unknown", error: (isResearchError(error) ? error.message : "The research T3 could not be checked.").slice(0, 500) });
+      const researchError = isResearchError(error) ? error : null;
+      const reachability = researchError ? this.connectionState(researchError) : "unknown";
+      const updated = this.store.patchTask(task.id, { status: "unknown", error: (researchError ? researchError.message : "The research T3 could not be checked.").slice(0, 500),
+        connectionState: reachability, syncEvidence: reachability === "disconnected" ? "transport-error" : "project-thread-list", lastSyncAt: this.now(),
+        syncFailures: reachability === "disconnected" ? Math.min(20, (task.syncFailures ?? 0) + 1) : 0,
+        ...(reachability === "disconnected" && task.connectionState !== "disconnected" || reachability === "connected" && task.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
+        ...(task.status !== "unknown" ? { lastStateChangeAt: this.now() } : {}) });
       return { task: updated, uncertain: true };
     }
   }
@@ -512,15 +804,31 @@ export class ResearchT3Service {
       return reconciled.thread ? this.adopted(task, reconciled.thread) : reconciled.task;
     }
     try {
-      const { thread } = await this.deps.connector.readThread(task, { limit: 1 });
+      const { thread, items } = await this.deps.connector.readThread(task, { limit: 20 });
       const { status, note } = interpretThread(thread);
       const actualMode = thread.runtimeMode ? runtimeModeSchema.safeParse(thread.runtimeMode) : undefined;
-      return this.store.patchTask(task.id, { status, t3Status: thread.status, lastSeenAt: this.now(), error: undefined, note,
+      const at = this.now();
+      const operations = (task.operations ?? []).map((operation) => {
+        if ((operation.status !== "unknown" && operation.status !== "pending-send") || !operation.message || operation.trackingReleasedAt) return operation;
+        const found = this.observedOperation({ thread, items, nextPosition: null, hasMore: false }, operation);
+        return found ? { ...operation, status: "accepted" as const, updatedAt: at, message: undefined, error: undefined, ...(found.itemId ? { t3MessageId: found.itemId } : {}) } : operation;
+      });
+      return this.store.patchTask(task.id, { status, t3Status: thread.status, lastSeenAt: at, lastSyncAt: at, nextSyncAt: TERMINAL.has(status) ? undefined : at + (status === "waiting-input" ? POLL_WAITING_MS : status === "unknown" ? POLL_UNKNOWN_MS : POLL_ACTIVE_MS),
+        syncFailures: 0, connectionState: "connected", syncEvidence: "thread-read", ...(status !== task.status ? { lastStateChangeAt: at } : {}),
+        ...(task.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
+        ...(status !== task.status && (status === "running" || status === "waiting-input" || TERMINAL.has(status)) ? { notificationPending: true } : {}),
+        ...(thread.latestRunId ? { lastRunId: thread.latestRunId } : {}), error: undefined, note, operations,
         ...(actualMode?.success ? { t3RuntimeMode: actualMode.data } : {}) });
     } catch (error) {
       if (!isResearchError(error)) throw error;
       if (error.code === "task_not_found") await this.checkProjectStillThere(task);
-      return this.store.patchTask(task.id, { status: "unknown", error: error.message.slice(0, 500) });
+      const reachability = error.code === "task_not_found" || error.t3Code ? "connected" : this.connectionState(error);
+      const at = this.now();
+      return this.store.patchTask(task.id, { status: "unknown", error: error.message.slice(0, 500), lastSyncAt: at, syncEvidence: reachability === "disconnected" ? "transport-error" : "thread-read",
+        connectionState: reachability, syncFailures: reachability === "disconnected" ? Math.min(20, (task.syncFailures ?? 0) + 1) : 0,
+        nextSyncAt: at + (reachability === "disconnected" ? Math.min(POLL_ERROR_MAX_MS, 30_000 * 2 ** Math.min(task.syncFailures ?? 0, 5)) : POLL_UNKNOWN_MS),
+        ...(reachability === "disconnected" && task.connectionState !== "disconnected" || reachability === "connected" && task.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
+        ...(task.status !== "unknown" ? { lastStateChangeAt: at } : {}) });
     }
   }
 
@@ -552,8 +860,14 @@ export class ResearchT3Service {
     return this.serial(id, async () => {
       const current = this.store.task(id) ?? task;
       if (!current.t3ThreadId) throw new ResearchError("conflict", "This task has no T3 thread to stop yet. Call get_task_status first.");
-      const result = await this.deps.connector.interrupt(current);
-      const refreshed = await this.refresh(this.store.task(id) ?? current);
+      const observed = await this.refresh(current);
+      await this.statusTransition(current, observed);
+      if (!["accepted", "running", "waiting-input"].includes(observed.status)) {
+        throw new ResearchError("conflict", `This task cannot be stopped while it is ${observed.status}.`);
+      }
+      const result = await this.deps.connector.interrupt(observed);
+      const refreshed = await this.refresh(this.store.task(id) ?? observed);
+      await this.statusTransition(observed, refreshed);
       return { ...this.view(refreshed), interrupt: result.status };
     });
   }
@@ -564,6 +878,7 @@ export class ResearchT3Service {
       case "project_status": return this.projectStatus(botId);
       case "list_tasks": return this.listTasks(botId);
       case "start_task": return this.startTask(botId, args, stillActive);
+      case "send_message": return this.sendMessage(botId, args.taskId, args.message, stillActive);
       case "get_task_status": return this.getTaskStatus(botId, args.taskId);
       case "read_task": return this.readTask(botId, args.taskId, args.after);
       case "stop_task": return this.stopTask(botId, args.taskId);

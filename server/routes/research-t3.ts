@@ -54,6 +54,14 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service }): Ro
       if (method === "POST" && retry) { await body(z.strictObject({})); return json(res, 200, await service.retryUnknownTask(retry[1]!)); }
       const release = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/release-tracking$/u);
       if (method === "POST" && release) { await body(z.strictObject({})); return json(res, 200, await service.releaseTracking(release[1]!)); }
+      const operation = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/operations\/(op_[0-9a-f]{32})\/(reconcile|retry|release-tracking)$/u);
+      if (method === "POST" && operation) {
+        await body(z.strictObject({}));
+        const [, taskId, operationId, action] = operation;
+        if (action === "reconcile") return json(res, 200, await service.reconcileOperation(taskId!, operationId!));
+        if (action === "retry") return json(res, 200, await service.retryOperation(taskId!, operationId!));
+        return json(res, 200, await service.releaseOperation(taskId!, operationId!));
+      }
       if (method === "POST" && path === "/api/research-t3/check") return json(res, 200, { ...(await service.check()), ok: true });
       return json(res, path.startsWith("/api/research-t3/") ? 404 : 405, { error: "not found" });
     } catch (error) {

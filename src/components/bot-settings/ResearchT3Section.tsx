@@ -42,7 +42,8 @@ interface Snapshot {
 interface Binding { projectId: string; workspacePath: string; runtimeMode: RuntimeMode; enabled: boolean; disabledReason?: string; revision: number }
 interface Project { id: string; title: string; archived: boolean; boundBotId: string | null }
 interface Draft { baseUrl: string; oauthAccess: OAuthAccessLevel; instanceId: string; model: string }
-interface OwnerTask { taskId: string; title: string; projectId: string; status: string; t3Status?: string; hasThread: boolean; retryable: boolean; trackingReleased: boolean; error?: string }
+interface OwnerTaskOperation { operationId: string; status: string; retryable: boolean; trackingReleased: boolean; error?: string }
+interface OwnerTask { taskId: string; title: string; projectId: string; status: string; t3Status?: string; connectionState?: string; lastSyncAt?: string; hasThread: boolean; retryable: boolean; trackingReleased: boolean; error?: string; operations?: OwnerTaskOperation[] }
 /** What the owner is asked to confirm before connect or disconnect goes ahead; each flag is sent back as the server names it. */
 interface Confirm { action: "connect" | "disconnect"; environment: boolean }
 
@@ -286,6 +287,23 @@ function ResearchT3({ botId }: { botId: string }) {
     }
   };
 
+  const operationAction = async (taskId: string, operationId: string, action: "reconcile" | "retry" | "release-tracking") => {
+    const key = `${taskId}:${operationId}:${action}`;
+    if (action === "retry" && !window.confirm(t("researchT3.tasks.confirmOperationRetry"))) return;
+    if (action === "release-tracking" && !window.confirm(t("researchT3.tasks.confirmOperationRelease"))) return;
+    setTaskBusy(key);
+    setTaskError(null);
+    try {
+      await api(`/api/research-t3/tasks/${taskId}/operations/${operationId}/${action}`, { method: "POST", body: "{}", timeoutMs: 30_000 });
+      const next = await api<{ tasks: OwnerTask[] }>(`/api/bots/${botId}/research-tasks`);
+      if (alive.current) setOwnerTasks(next.tasks);
+    } catch (error) {
+      if (alive.current) setTaskError(problem(error));
+    } finally {
+      if (alive.current) setTaskBusy(null);
+    }
+  };
+
   if (loadError && !snapshot) {
     return (
       <div className="flex flex-col gap-2 rounded-xl border border-hairline/40 bg-card p-4" data-research-t3>
@@ -444,6 +462,7 @@ function ResearchT3({ botId }: { botId: string }) {
             {ownerTasks.slice(0, 12).map((task) => (
               <article key={task.taskId} className="flex flex-col gap-1 border-t border-hairline/40 pt-2" data-research-task={task.taskId}>
                 <Fact label={t("researchT3.tasks.state")} value={`${task.title} · ${task.status}${task.t3Status ? ` (${task.t3Status})` : ""}`} />
+                {task.lastSyncAt && <Fact label={t("researchT3.tasks.syncState")} value={`${task.connectionState ?? "unknown"} · ${new Date(task.lastSyncAt).toLocaleString(intlLocale(), { dateStyle: "short", timeStyle: "short" })}`} />}
                 {task.error && <p className="text-[12px] leading-relaxed text-ink-secondary">{task.error}</p>}
                 {task.trackingReleased && <p className="text-[12px] text-warning">{t("researchT3.tasks.released")}</p>}
                 {(task.status === "unknown" || task.status === "pending-launch") && (
@@ -459,6 +478,26 @@ function ResearchT3({ botId }: { botId: string }) {
                     </button>}
                   </div>
                 )}
+                {(task.operations ?? []).map((operation) => (
+                  <div key={operation.operationId} className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/30 p-2" data-research-operation={operation.operationId}>
+                    <Fact label={t("researchT3.tasks.operation")} value={`${operation.operationId.slice(0, 11)}… · ${operation.status}`} />
+                    {operation.error && <p className="text-[12px] leading-relaxed text-ink-secondary">{operation.error}</p>}
+                    {(operation.status === "unknown" || operation.status === "pending-send") && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void operationAction(task.taskId, operation.operationId, "reconcile")}>
+                          {taskBusy === `${task.taskId}:${operation.operationId}:reconcile` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.operationReconcile")}
+                        </button>
+                        {operation.retryable && !operation.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void operationAction(task.taskId, operation.operationId, "retry")}>
+                          {taskBusy === `${task.taskId}:${operation.operationId}:retry` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.operationRetry")}
+                        </button>}
+                        {!operation.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void operationAction(task.taskId, operation.operationId, "release-tracking")}>
+                          {taskBusy === `${task.taskId}:${operation.operationId}:release-tracking` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.operationRelease")}
+                        </button>}
+                      </div>
+                    )}
+                    {operation.trackingReleased && <p className="text-[12px] text-warning">{t("researchT3.tasks.operationReleased")}</p>}
+                  </div>
+                ))}
               </article>
             ))}
           </div>

@@ -32,7 +32,9 @@ describe("the owner's research T3 routes", () => {
   it("refuse everything without the admin scope, a Bot-side capability included", async () => {
     const { api } = await setup(["client"]);
     for (const [method, path] of [["GET", "/api/research-t3"], ["PUT", "/api/research-t3"], ["POST", "/api/research-t3/connect"], ["POST", "/api/research-t3/disconnect"], ["GET", "/api/research-t3/projects"],
-      ["POST", "/api/research-t3/check"], ["GET", "/api/research-t3/tasks"], ["POST", "/api/research-t3/tasks/prune"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/reconcile"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/retry"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/release-tracking"], ["GET", "/api/bots/bot-a/research-binding"], ["PUT", "/api/bots/bot-a/research-binding"], ["DELETE", "/api/bots/bot-a/research-binding"], ["GET", "/api/bots/bot-a/research-tasks"]] as const) {
+      ["POST", "/api/research-t3/check"], ["GET", "/api/research-t3/tasks"], ["POST", "/api/research-t3/tasks/prune"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/reconcile"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/retry"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/release-tracking"],
+      ["POST", "/api/research-t3/tasks/rt_0000000000000000/operations/op_00000000000000000000000000000000/reconcile"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/operations/op_00000000000000000000000000000000/retry"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/operations/op_00000000000000000000000000000000/release-tracking"],
+      ["GET", "/api/bots/bot-a/research-binding"], ["PUT", "/api/bots/bot-a/research-binding"], ["DELETE", "/api/bots/bot-a/research-binding"], ["GET", "/api/bots/bot-a/research-tasks"]] as const) {
       const result = await api(method, path, method === "GET" || method === "DELETE" ? undefined : {});
       expect(result.status, `${method} ${path}`).toBe(403);
     }
@@ -150,5 +152,27 @@ describe("the owner's research T3 routes", () => {
     expect((await api("POST", "/api/research-t3/tasks/prune", { nonsense: true })).status).toBe(400);
     expect((await api("POST", "/api/research-t3/tasks/prune", {})).body).toEqual({ removed: 1, remaining: 1 });
     expect((await api("GET", "/api/research-t3/tasks")).body.tasks).toMatchObject([expect.objectContaining({ taskId: lost.taskId, status: "unknown", trackingReleased: true })]);
+  });
+
+  it("lets only owner routes reconcile, retry with the same ID, or release follow-up tracking", async () => {
+    const { f, api } = await setup();
+    await api("PUT", "/api/research-t3", { baseUrl: f.fake.url, baseDir: f.baseDir });
+    await api("POST", "/api/research-t3/connect", {});
+    await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1" });
+    const started = await f.host.service.startTask("bot-a", { title: "Follow-up control", instructions: "Start safely." });
+    f.fake.hook("t3_thread_send", { dropBefore: true });
+    const uncertain = await f.host.service.sendMessage("bot-a", started.taskId, "Check one more measurement.");
+    const operationId = String(uncertain.operationId);
+    expect(uncertain).toMatchObject({ status: "unknown" });
+    const checked = await api("POST", `/api/research-t3/tasks/${started.taskId}/operations/${operationId}/reconcile`, {});
+    expect(checked.body).toMatchObject({ status: "unknown", checked: true });
+    const retried = await api("POST", `/api/research-t3/tasks/${started.taskId}/operations/${operationId}/retry`, {});
+    expect(retried.body).toMatchObject({ status: "accepted", resent: true });
+
+    f.fake.hook("t3_thread_send", { dropBefore: true });
+    const second = await f.host.service.sendMessage("bot-a", started.taskId, "Add a note to the experiment log.");
+    const released = await api("POST", `/api/research-t3/tasks/${started.taskId}/operations/${String(second.operationId)}/release-tracking`, {});
+    expect(released.body).toMatchObject({ status: "unknown", trackingReleased: true, t3Stopped: false });
+    expect((await api("GET", `/api/bots/bot-a/research-tasks`)).body.tasks[0].operations).toHaveLength(2);
   });
 });

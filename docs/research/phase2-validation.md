@@ -1,0 +1,66 @@
+# Research T3 Phase 2 — final validation record
+
+Validation date: 2026-12-21 (JST)
+
+Branch: `feat/research-t3-phase2`
+
+Phase 1 base: `915eaa4ab5730a30423440312f713e8d4df84b81` (`feat/research-t3-phase1`)
+Phase 2 changes are uncommitted. No push, merge, deployment, install or production service registration was performed.
+
+## T3 0.1.16 protocol findings
+
+The protocol check used the isolated Research T3 0.1.16 server and its official MCP surface. It made no model call and did not create or run a T3 Thread.
+
+- MCP initialization and tool listing worked. `events/list` and `io.modelcontextprotocol/events/list` both returned JSON-RPC `-32601 Method not found`; the server did not advertise the MCP Events capability. There is no event cursor, lease or buffer contract available in this version.
+- `t3_thread_send` accepts an existing `threadId`, `message`, optional `mode` (`auto`, `queue`, `steer`, `restart`), `freshContext`, `outputSchema` and `clientRequestId`. The implementation uses `mode: "queue"` after confirming the stored Thread belongs to the exact bound Project.
+- `t3_thread_interrupt` is available with `threadId`, optional `runId`/`reason`/`stop`, and `clientRequestId`. No dedicated resume tool was present.
+- `t3_pending_request` has `list`, `read` and `respond` actions. No permission approval/deny method was exposed, and the observed `respond` contract had no request-level idempotency key. OpenMausBot therefore sends an owner notice and leaves approval/question handling in the Research T3 UI; it does not proxy a response.
+
+Because events are unavailable, a bounded server-side poller reads only already tracked tasks. It runs a 15-second scheduler, checks at most four due tasks per cycle, polls active work at about 30 seconds and waiting/unknown work at about 60 seconds, and backs off connectivity errors up to 10 minutes. T3 reads remain authoritative. Restart reconciliation never launches work.
+
+## Focused verification
+
+No Phase 2 full-suite run or real model call was made.
+
+| Check | Result |
+| --- | --- |
+| Research T3 service, connector, host, hardening, fake end-to-end and settings DOM tests; related catalog/bridge wiring, CLI, Direct Codex, NativeConnect and MCP-access tests (`--maxWorkers=2 --testTimeout=15000`) | 13 files, 360 tests passed |
+| Main-thread conversation gate and Companion credential/relay auth tests (`--maxWorkers=2 --testTimeout=15000`) | 3 files, 17 tests passed |
+| `pnpm typecheck` | Passed |
+| `pnpm lint` | Passed |
+| `pnpm i18n:check` | Passed (19 locales) |
+| `pnpm check:layers` | Passed |
+| `VITE_OMB_PERSONAL=1 pnpm build` | Passed; existing bundle/CSS warning output remains |
+| `pnpm build:server` | Passed; Research T3 host and routes are included in the server bundle |
+| `git diff --check` | Passed |
+
+The focused suite includes a concurrent-start fixture: two simultaneous launches against one shared Project result in one T3 launch; the other request is refused after the first is recorded. Existing hardening tests were updated to cover stop-after-lost-reply without a duplicate interrupt and the new official `t3_thread_send` input schema. They retain their safety assertions.
+
+These checks are focused and fixture-based. They do not establish success of the full repository suite; the unrelated baseline failures and unexplained earlier parallel failures are documented in [phase1-final-validation.md](phase1-final-validation.md).
+
+## Isolated settings UI check
+
+The built Personal UI was shown in an isolated local browser fixture using a fake OpenMausBot server, fake T3 0.1.16 protocol responses and fake provider. No live model was called. The check showed the Research T3 section in Bot settings, connection identity/version/status, Project selection, binding save/unbind, and the per-Bot runtime mode selector. At 420 px viewport width it used vertical scrolling without horizontal overflow.
+
+The fixture also showed the owner task panel with an `unknown` task, ran the read-only reconciliation control, and released OpenMausBot tracking. The task remained unknown and the UI stated that tracking release does not stop T3. A simulated project-list error rendered an actionable error and retry; retry cleared the error and reloaded the fixture projects. This verified the visible control paths, not production auth or real T3 task behavior.
+
+## Boundaries and unverified behavior
+
+- Every connector MCP session checks the configured base URL and pinned Environment ID. Calls derive Project/Thread IDs from the server-side Bot binding and ledger; T3 responses for a different Project are rejected. There is no fallback to development T3 at port 3773 or `~/.t3`.
+- Polling and notification delivery are read/sync-only. New task start and Bot follow-up are separate explicit tool actions. There is no event-driven restart that launches work.
+- Notifications use the matching research Bot's existing main conversation and the standard Store/Companion path. No room or other Bot is targeted. No OS-level push is claimed for a closed iPhone app.
+- Owner routes are admin-only and do not return OAuth tokens. Token refresh/expiry, connection loss and environment mismatch are covered by fake connector/service tests, but were not exercised against live OAuth in Phase 2.
+- The protocol probe verified method/tool availability and schemas, not a live `t3_thread_send`, `t3_thread_interrupt`, real approval race, or a restart with a running external Thread.
+- The Phase 2 branch was typechecked, bundled and built with the Personal flag. A new signed Personal `.app` package was not produced or installed. The existing signing/runtime update pipeline was left unchanged.
+- The launchd plist and service were not loaded. Phase 1's temporary-path plist syntax check remains the only plist validation; real launchd restart, sleep/logout behavior and runtime environment remain unverified.
+- Separate T3 base directories, database, Environment IDs and pinned endpoints are data/configuration boundaries, not an OS sandbox. T3 and provider harnesses still run under the same macOS user and may share credentials/files. A separate macOS account or VM remains the OS-level isolation path.
+
+## Deploy and rollback notes
+
+No main merge, push, production install/deploy, launchd registration, development T3 setting change or user-data migration occurred. Before any separately approved deployment, preserve the OpenMausBot data directory and Research T3 base directory, record the Environment/Project bindings, and reconcile every `unknown` launch/operation. Do not update the app or OAuth session while an uncertain operation still needs same-session idempotency.
+
+For an app-only rollback, restore the previously saved Personal app using the existing Personal runtime/update mechanism and keep both OpenMausBot data and Research T3 data in place. An app rollback does not stop a T3 Thread. Stop/cancel, untrack, app rollback and Research T3 service rollback are separate actions; no production launchd service currently exists to roll back.
+
+## Phase 3 handoff
+
+Phase 3 can use the existing `ResearchConnector`, `ResearchT3Store`, task ledger and admin UI boundaries. Before adding event subscriptions, re-probe MCP capabilities and schemas on the target T3 version. Treat the 0.1.16 polling result as the current contract, not a promise for future versions. Multi-harness context transfer, durable handoff records, compute adapters, GPU/job monitoring and cost controls are not implemented here. Approval remains a notice plus owner action in the Research T3 UI unless a future official API provides a verified owner-authenticated, one-time, race-safe operation.

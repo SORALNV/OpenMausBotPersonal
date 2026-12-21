@@ -1,6 +1,6 @@
 # Research T3 server: operator runbook
 
-The Phase 1 research integration ([spec](phase1-spec.md)) delegates real work to a **dedicated T3 Code server**, separate
+The Research T3 integration ([Phase 1 spec](phase1-spec.md), [Phase 2 contract](phase2-spec.md)) delegates real work to a **dedicated T3 Code server**, separate
 from the development T3 you use every day. This runbook covers running that server under launchd with
 `scripts/research-t3/cli.mjs`. It covers the server only; connecting OpenMausBot to it and binding a Bot to a Project
 is done in Bot settings.
@@ -127,15 +127,27 @@ one-time pairing URL. Treat them as secrets and do not paste them. There is no r
 
 ## Approving threads that are waiting
 
-A research thread whose runtime mode needs approval shows as `waiting-input` in OpenMausBot (`get_task_status`). OpenMausBot
+A research thread whose runtime mode needs approval is synchronized as `waiting-input` in OpenMausBot, and a notice is added to the research Bot's main conversation. OpenMausBot
 and the Bot never approve it. The owner opens the research T3 UI (pairing URL from step 5, then
 `http://127.0.0.1:3774`), opens the thread inside the Project, and answers the pending approval or question there. The next
-`get_task_status` reflects the new state.
+automatic poll or `get_task_status` reflects the new state. T3 0.1.16's `t3_pending_request` has a question `respond` action, but no permission approval operation or request-level idempotency field. OpenMausBot therefore does not answer questions through MCP either; this avoids a race with a response already made in the T3 UI.
 
 The OAuth grant is a connector-wide ceiling. Each Bot also has a runtime mode: `approval-required`, `auto-accept-edits`,
 `auto` or `full-access`. The launch uses the stricter of the Bot mode, the saved OAuth ceiling and the issued OAuth
 grant; `read-only` refuses task creation. T3 Code and the selected harness/provider can impose stricter limits and remain
 authoritative. Use `approval-required` until the owner deliberately changes a Bot's mode.
+
+## Automatic sync and follow-up messages
+
+T3 0.1.16 did not advertise MCP Events: `events/list` returned `-32601 Method not found`. The OpenMausBot server runs a lightweight monitor with a 15-second scheduler. It checks up to four due ledger tasks per cycle, one at a time. Active tasks are read about every 30 seconds; waiting or unknown tasks about every 60 seconds; reachability failures back off from 30 seconds up to 10 minutes. T3 reads remain authoritative. No model is called by this monitor, and it never relaunches an unknown task.
+
+Completion, failure, waiting-input, the first running state, a 30-minute stall, and connection/reconnection edges can add a deduplicated message to the matching Bot's main conversation. The same message is synchronized through the existing Web/Companion chat path. This does not send an OS-level push to a closed iPhone app; the conversation appears on the next normal sync.
+
+The Bot may use `send_message` to add a queued instruction to an existing, confirmed Thread. Calls to the same task are serialized and an ambiguous operation blocks later writes until owner reconciliation, same-id retry or tracking release. Check the Bot's task panel before manually repeating an uncertain follow-up. Owner retry is only allowed when T3 returned complete history and the original OAuth epoch is still active. Releasing OMB tracking does not stop or remove a T3 message.
+
+Stop is sent only after a fresh status read confirms an accepted, running or waiting Thread; it uses T3's interrupt tool and checks status again. T3 0.1.16 exposes no dedicated resume tool. A later queued message is not presented as resuming the interrupted run. New task starts are serialized per Environment/Project and blocked while a same-Project task is active or unknown because per-Thread worktree isolation was not verified.
+
+The current official outside-agents docs describe MCP event poll/stream/subscribe support for newer T3 servers. These settings do not enable it on 0.1.16; after upgrading, re-check `tools/list`, MCP capabilities and event schemas before considering an event adapter. Do not change the poll intervals by editing a project setting; they are bounded server policy.
 
 ## The 30-day token
 
@@ -205,7 +217,7 @@ T3 (its directory, label and port) is never touched.
 
 ## Deployment and rollback
 
-Phase 1 has not been deployed. No production launchd job, OpenMausBot installation, development T3 configuration or existing user data was changed during validation. Do not treat the staged signed app as an installed release.
+Phase 2 has not been deployed. No production launchd job, OpenMausBot installation, development T3 configuration or existing user data was changed during validation. The protocol probe used a throwaway base dir and localhost port and was removed. Do not treat a build or test fixture as an installed release.
 
 Before a separately approved deployment:
 
@@ -214,6 +226,6 @@ Before a separately approved deployment:
 3. Install only the reviewed Personal build with the existing Personal packaging/runtime update mechanism. Do not point the connector at the development T3 and do not register the launchd plist until the owner approves the service change.
 4. Recheck the Research T3 environment id, project binding, task list, app signature and companion connection after installation.
 
-For app-only rollback, restore the saved Personal app version using the existing Personal runtime/update mechanism. Preserve OpenMausBot data and the Research T3 base directory so task history, OAuth epoch and environment identity remain available. If a later app version changes the Research T3 settings schema, first confirm its migration supports downgrade; do not overwrite or delete the data files to force a rollback. An app rollback does not stop active T3 Threads. Stopping Research T3 is a separate, owner-approved service operation. Since no production service was installed for this Phase 1 review, there is currently no production launchd state to roll back.
+For app-only rollback, restore the saved Personal app version using the existing Personal runtime/update mechanism. Preserve OpenMausBot data and the Research T3 base directory so task history, OAuth epoch and environment identity remain available. If a later app version changes the Research T3 settings schema, first confirm its migration supports downgrade; do not overwrite or delete the data files to force a rollback. An app rollback does not stop active T3 Threads. Stopping Research T3 is a separate, owner-approved service operation. Since no production service was installed for this Phase 2 review, there is currently no production launchd state to roll back.
 
-The limited regression comparison, exact checks run, and current Phase 1 handoff items are in [phase1-final-validation.md](phase1-final-validation.md).
+Phase 1 validation is in [phase1-final-validation.md](phase1-final-validation.md). Phase 2 protocol and lifecycle behavior are in [phase2-spec.md](phase2-spec.md), with the focused final checks in [phase2-validation.md](phase2-validation.md).

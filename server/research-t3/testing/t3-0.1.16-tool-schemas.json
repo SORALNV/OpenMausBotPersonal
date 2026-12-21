@@ -317,6 +317,19 @@
     "title"
    ]
   },
+  "t3_thread_send": {
+   "type": "object",
+   "properties": {
+    "environmentId": { "type": "string" },
+    "threadId": { "type": "string" },
+    "message": { "type": "string" },
+    "mode": { "type": "string", "enum": ["auto", "queue", "steer", "restart"] },
+    "freshContext": { "type": "boolean", "description": "Start a new provider session without the thread's earlier context, like /clear. Never steers." },
+    "outputSchema": { "type": "object", "description": "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers." },
+    "clientRequestId": { "type": "string" }
+   },
+   "required": ["threadId", "message"]
+  },
   "t3_thread_read": {
    "type": "object",
    "properties": {

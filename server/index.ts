@@ -12545,7 +12545,12 @@ if (process.platform !== "win32") { nativeConnect = new NativeConnect(join(DATA_
 if (process.platform !== "win32") yourComputerSettings = new YourComputerSettings(join(DATA_DIR, "private"));
 ROUTES.push(yourComputerSettingsRoute(yourComputerSettings));
 const { personalPrivacy, personalPrivacyRoute } = createPersonalPrivacyRoutes(DATA_DIR, id => Boolean(store.botByThread(id) || store.groupByThread(id)), id => routines?.runForThread(id) ?? null);
-if (process.env.OMB_PERSONAL_BUILD === "1" && process.platform !== "win32") { researchT3 = createResearchT3Host({ directory: join(DATA_DIR, "private"), dataDir: DATA_DIR, store }); ROUTES.push(researchT3.route); }
+if (process.env.OMB_PERSONAL_BUILD === "1" && process.platform !== "win32") {
+  researchT3 = createResearchT3Host({ directory: join(DATA_DIR, "private"), dataDir: DATA_DIR, store });
+  ROUTES.push(researchT3.route);
+  researchT3.start();
+  process.once("exit", () => researchT3?.close());
+}
 if (process.env.OMB_PERSONAL_BUILD === "1") { archiveExtraVisibleThreads(store, botMainThread); markSubThreadTitles(store); normalizeMainThreadFallbacks(store); nativeOmp = new NativeOmpService({ dir: join(DATA_DIR, "private"), store,
     generate: (...args) => generateIndependentCodexText(registry, ...args), formatter: directReplyFormatter(registry), settled: drainQueuedSends });
   ROUTES.push(nativeOmp.route);

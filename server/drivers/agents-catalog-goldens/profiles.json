@@ -2505,8 +2505,8 @@
     ]
   },
   "default+research-t3": {
-    "bytes": 71710,
-    "sha256": "eaef817835eed6cf95f2cf16d8c64e0468c4191c68af967ce5ad4c538e85f3a9",
+    "bytes": 72002,
+    "sha256": "c4c875802f0053694c381ae891b44eaa60534fadbca343cc32ab5977202386c8",
     "tools": [
       "tool_result_read",
       "list_room_targets",

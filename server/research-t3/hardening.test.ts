@@ -107,12 +107,21 @@ describe("H1: a launch or an interrupt whose outcome cannot be known is unknown,
     const lost = await refusal(f.host.service.stopTask("bot-a", taskId));
     expect(lost.outcomeUnknown).toBe(true);
     const viaHost = await f.host.internal({ botId: "bot-a", threadId: "bot-a-main", body: { action: "stop_task", taskId }, scopeAllows: () => true, personTurn: true, stillActive: () => {} });
-    expect(viaHost.status).toBe(200);
+    // The first interrupt acted even though its reply was lost. The next request must read T3's stopped state and refuse
+    // to send a duplicate interrupt.
+    expect(viaHost).toMatchObject({ status: 409, body: { code: "conflict" } });
+    expect(f.fake.calls.filter((call) => call.tool === "t3_thread_interrupt")).toHaveLength(1);
+
+    await f.host.service.bind("bot-b", { projectId: "proj-2" });
+    const other = await start(f, "Another task", "Run one more benchmark.", "bot-b");
     f.fake.hook("t3_thread_interrupt", { dropResponse: true });
-    const hostLost = await f.host.internal({ botId: "bot-a", threadId: "bot-a-main", body: { action: "stop_task", taskId }, scopeAllows: () => true, personTurn: true, stillActive: () => {} });
-    expect(hostLost.body).toMatchObject({ code: "unreachable", outcomeUnknown: true });
-    f.fake.hook("t3_thread_interrupt", { failWith: { code: "capability_denied", message: "This credential is read-only." } });
-    const denied = await refusal(f.host.service.stopTask("bot-a", taskId));
+    const hostLost = await f.host.internal({ botId: "bot-b", threadId: "bot-b-main", body: { action: "stop_task", taskId: other.taskId }, scopeAllows: () => true, personTurn: true, stillActive: () => {} });
+    expect(hostLost).toMatchObject({ status: 502, body: { code: "unreachable", outcomeUnknown: true } });
+
+    const g = await setup();
+    const deniedTask = await start(g);
+    g.fake.hook("t3_thread_interrupt", { failWith: { code: "capability_denied", message: "This credential is read-only." } });
+    const denied = await refusal(g.host.service.stopTask("bot-a", deniedTask.taskId));
     expect(denied.outcomeUnknown).toBe(false);
   });
 
@@ -240,7 +249,6 @@ describe("M3: the owner can settle unknown launches, prune the ledger, and a ful
 
   it("prunes finished tasks only, optionally by age and by Bot, and leaves unknown and running ones", async () => {
     const f = await setup();
-    const running = await start(f, "running");
     f.fake.hook("t3_thread_launch", { dropBefore: true });
     const unknown = await start(f, "lost");
     await f.host.service.releaseTracking(unknown.taskId);
@@ -249,6 +257,7 @@ describe("M3: the owner can settle unknown launches, prune the ledger, and a ful
     const doneId = (await start(f, "done")).taskId;
     f.fake.setStatus([...f.fake.threads.keys()].at(-1)!, "completed");
     await f.host.service.getTaskStatus("bot-a", doneId);
+    const running = await start(f, "running");
     f.clock.now += 3 * 86_400_000;
     expect(f.host.service.pruneTasks({ olderThanDays: 30 })).toMatchObject({ removed: 0 });
     expect(f.host.service.pruneTasks({ botId: "bot-b" })).toMatchObject({ removed: 0 });
@@ -445,12 +454,11 @@ describe("L4: T3-supplied text is bounded before it is stored or shown", () => {
 });
 
 describe("L6: polling an unchanged task does not rewrite the ledger", () => {
-  it("leaves the file alone when nothing but the poll time changed", async () => {
+  it("leaves the file alone when an identical status read produces no new ledger facts", async () => {
     const f = await setup();
     const { taskId } = await start(f);
     await f.host.service.getTaskStatus("bot-a", taskId);
     const before = statSync(ledgerPath(f));
-    f.clock.now += 120_000;
     await sleep(15);
     await f.host.service.getTaskStatus("bot-a", taskId);
     await f.host.service.getTaskStatus("bot-a", taskId);
@@ -500,6 +508,7 @@ describe("the fake T3 holds every call to T3's real input schemas", () => {
     const bad: Array<[string, Record<string, unknown>]> = [
       ["t3_project_read", { projectId: "proj-1", bogus: 1 }], ["t3_thread_launch", { projectId: "proj-1" }], ["t3_thread_list", { projectId: "proj-1", limit: 0 }],
       ["t3_thread_read", { threadId: "x", afterPosition: -2 }], ["t3_thread_interrupt", { clientRequestId: "x" }], ["t3_thread_list", { projectId: "proj-1", cursor: "abc" }],
+      ["t3_thread_send", { threadId: "x", message: "m", mode: "queue", clientRequestId: "c", bogus: 1 }],
     ];
     for (const [tool, args] of bad) {
       const error = await client.callTool(tool, args).then(() => null, (caught: T3Error) => caught);
@@ -507,7 +516,7 @@ describe("the fake T3 holds every call to T3's real input schemas", () => {
       expect(error!.outcomeUnknown).toBe(false);
     }
     expect(f.fake.rejected.splice(0)).toHaveLength(bad.length);
-    expect(Object.keys(T3_TOOL_SCHEMAS).sort()).toEqual(["t3_environment_read", "t3_project_list", "t3_project_read", "t3_thread_interrupt", "t3_thread_launch", "t3_thread_list", "t3_thread_read"]);
+    expect(Object.keys(T3_TOOL_SCHEMAS).sort()).toEqual(["t3_environment_read", "t3_project_list", "t3_project_read", "t3_thread_interrupt", "t3_thread_launch", "t3_thread_list", "t3_thread_read", "t3_thread_send"]);
     expect(schemaProblem(T3_TOOL_SCHEMAS.t3_thread_launch!, { title: "t", message: "m", projectId: "p", clientRequestId: "c", generateTitle: false, modelSelection: { instanceId: "i", model: "m" } })).toBeNull();
     expect(schemaProblem(T3_TOOL_SCHEMAS.t3_thread_launch!, { title: "t", runtimeMode: "root" })).toContain("runtimeMode");
   });

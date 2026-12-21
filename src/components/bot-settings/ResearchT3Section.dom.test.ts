@@ -458,6 +458,26 @@ describe("uncertain task controls", () => {
     expect(fx.calls.find((call) => call.path.includes("release-tracking"))).toBeDefined();
     vi.unstubAllGlobals();
   });
+
+  it("shows follow-up operation state and keeps reconcile, same-id retry, and release separate", async () => {
+    const taskId = "rt_0123456789abcdef";
+    const operationId = "op_0123456789abcdef0123456789abcdef";
+    const task = { taskId, title: "Follow-up", projectId: "project-gamma-0003", status: "running", hasThread: true, retryable: false, trackingReleased: false,
+      connectionState: "connected", lastSyncAt: "2026-12-21T00:00:00.000Z", operations: [{ operationId, status: "unknown", retryable: true, trackingReleased: false, error: "T3 did not confirm." }] };
+    server({ bound: binding(), tasks: [task] }, (call) => call.path.includes(`/operations/${operationId}/`) ? {} : undefined);
+    vi.stubGlobal("confirm", () => true);
+    await render();
+    await settle();
+    expect(host.querySelector(`[data-research-operation="${operationId}"]`)?.textContent).toContain("unknown");
+    expect(host.textContent).toContain("connected");
+    await press("Check message in T3");
+    await press("Retry same message ID");
+    await press("Release follow-up tracking");
+    expect(sent("POST", `/api/research-t3/tasks/${taskId}/operations/${operationId}/reconcile`)).toHaveLength(1);
+    expect(sent("POST", `/api/research-t3/tasks/${taskId}/operations/${operationId}/retry`)).toHaveLength(1);
+    expect(sent("POST", `/api/research-t3/tasks/${taskId}/operations/${operationId}/release-tracking`)).toHaveLength(1);
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("secrets", () => {

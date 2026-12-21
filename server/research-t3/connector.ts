@@ -16,12 +16,14 @@ const threadSchema = z.looseObject({
   threadId: t3Id, projectId: t3Id, title: label(200).default(""), status: label(60),
   waitingForInput: z.boolean().nullish(), pendingRequestCount: z.number().nullish(), updatedAt: z.string().optional(),
   createdBy: label(40).nullish(), creationSource: label(40).nullish(), runtimeMode: z.string().max(60).optional(),
+  latestRunId: t3Id.nullish(), activeRunId: t3Id.nullish(),
 });
 const threadListSchema = z.looseObject({ threads: z.array(threadSchema), nextCursor: cursor });
-const itemSchema = z.looseObject({ position: z.number(), type: label(60), status: label(40).optional(), createdBy: label(40).nullish(), text: z.string().nullish(), textTruncated: z.boolean().optional(), updatedAt: z.string().optional() });
-const runSchema = z.looseObject({ ordinal: z.number(), status: label(40) });
+const itemSchema = z.looseObject({ position: z.number(), type: label(60), status: label(40).optional(), createdBy: label(40).nullish(), text: z.string().nullish(), textTruncated: z.boolean().optional(), updatedAt: z.string().optional(), itemId: t3Id.optional(), messageId: t3Id.nullish(), runId: t3Id.nullish() });
+const runSchema = z.looseObject({ runId: t3Id.optional(), ordinal: z.number(), status: label(40) });
 const readSchema = z.looseObject({ thread: threadSchema, recentRuns: z.array(runSchema).optional(), items: z.array(itemSchema), nextPosition: z.number().nullish(), hasMore: z.boolean().optional() });
 const launchSchema = z.looseObject({ threadId: t3Id, projectId: t3Id, status: label(60).nullish(), runtimeMode: z.string().max(60).optional() });
+const sendSchema = z.looseObject({ threadId: t3Id.optional(), messageId: t3Id, runId: t3Id.nullish(), status: label(60), delivery: label(60).optional() });
 const interruptSchema = z.looseObject({ threadId: z.string(), status: label(60) });
 
 export interface T3Project { id: string; title: string; workspaceRoot: string; archived: boolean }
@@ -29,10 +31,13 @@ export interface T3Thread {
   threadId: string; projectId: string; title: string; status: string; waitingForInput: boolean; pendingRequestCount: number;
   /** Status of the thread's newest run: null when T3 lists no run, undefined when the run list was not read (a thread list). */
   lastRunStatus?: string | null;
+  latestRunId?: string;
+  activeRunId?: string;
+  updatedAt?: string;
   createdBy?: string; creationSource?: string;
   runtimeMode?: string;
 }
-export interface T3Item { position: number; type: string; role: string; text: string; truncated: boolean }
+export interface T3Item { position: number; type: string; role: string; text: string; truncated: boolean; itemId?: string; messageId?: string; runId?: string }
 export interface ConnectorDeps {
   store: ResearchT3Store;
   fetch?: typeof fetch;
@@ -201,7 +206,9 @@ export class ResearchConnector {
     return { threadId: raw.threadId, projectId: raw.projectId, title: raw.title, status: raw.status, waitingForInput: raw.waitingForInput === true, pendingRequestCount: raw.pendingRequestCount ?? 0,
       ...(runs === undefined ? {} : { lastRunStatus: newest?.status ?? null }),
       ...(raw.createdBy ? { createdBy: raw.createdBy } : {}), ...(raw.creationSource ? { creationSource: raw.creationSource } : {}),
-      ...(raw.runtimeMode ? { runtimeMode: raw.runtimeMode } : {}) };
+      ...(raw.runtimeMode ? { runtimeMode: raw.runtimeMode } : {}), ...(raw.latestRunId ? { latestRunId: raw.latestRunId } : {}),
+      ...(raw.activeRunId ? { activeRunId: raw.activeRunId } : {}), ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+      ...(newest?.runId ? { latestRunId: newest.runId } : {}) };
   }
 
   /** Threads of one project only. A thread T3 reports under another project is dropped, never trusted. */
@@ -247,8 +254,20 @@ export class ResearchConnector {
     if (read.thread.threadId !== task.t3ThreadId || read.thread.projectId !== task.projectId) throw new ResearchError("task_not_found", "T3 reports this thread outside the bound project, so it is refused.");
     const items = read.items.filter((item) => item.text).map((item): T3Item => ({
       position: item.position, type: item.type, role: item.createdBy ?? "system", text: item.text ?? "", truncated: item.textTruncated === true,
+      ...(item.itemId ? { itemId: item.itemId } : {}), ...(item.messageId ? { messageId: item.messageId } : {}), ...(item.runId ? { runId: item.runId } : {}),
     })).sort((a, b) => a.position - b.position);
     return { thread: this.asThread(read.thread, read.recentRuns), items, nextPosition: read.nextPosition ?? null, hasMore: read.hasMore === true };
+  }
+
+  /** Adds a queued user message to the existing, project-verified Thread. It never creates a new Thread or interrupts a run. */
+  async sendMessage(task: ResearchTask, message: string, clientRequestId: string, beforeSend?: () => void): Promise<{ messageId: string; runId?: string; status: string; delivery?: string }> {
+    if (!task.t3ThreadId) throw new ResearchError("task_not_found", "This task has no T3 thread yet.");
+    await this.readThread(task, { limit: 1 });
+    const result = await this.tool("t3_thread_send", { threadId: task.t3ThreadId, message, mode: "queue", clientRequestId }, sendSchema, {
+      mutating: true, ...(beforeSend ? { beforeSend } : {}),
+    });
+    if (result.threadId && result.threadId !== task.t3ThreadId) throw new ResearchError("task_not_found", "T3 reported a different Thread for the queued message.", { outcomeUnknown: true });
+    return { messageId: result.messageId, ...(result.runId ? { runId: result.runId } : {}), status: result.status, ...(result.delivery ? { delivery: result.delivery } : {}) };
   }
 
   async interrupt(task: ResearchTask): Promise<{ status: string }> {

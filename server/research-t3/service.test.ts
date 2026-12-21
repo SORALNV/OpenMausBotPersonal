@@ -246,6 +246,21 @@ describe("tasks", () => {
     expect(done.t3ThreadId).toBeTruthy();
   });
 
+  it("serializes concurrent starts for a shared Project workspace", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    f.fake.hook("t3_thread_launch", { delayMs: 150 });
+    const first = start(f, "bot-a", "First experiment", "Run experiment one.");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = start(f, "bot-a", "Second experiment", "Run experiment two.");
+    const results = await Promise.allSettled([first, second]);
+    expect(results[0]).toMatchObject({ status: "fulfilled", value: { status: "running" } });
+    expect(results[1].status).toBe("rejected");
+    if (results[1].status === "rejected") expect(results[1].reason).toMatchObject({ code: "conflict" });
+    expect(f.fake.launches()).toHaveLength(1);
+    expect(f.host.service.listTasks("bot-a").tasks).toHaveLength(1);
+  });
+
   it("maps T3 statuses, reports a result by task id and reads the thread", async () => {
     const f = await setup();
     await f.host.service.bind("bot-a", { projectId: "proj-1" });
@@ -302,7 +317,7 @@ describe("tasks", () => {
     const { taskId } = await start(f);
     f.fake.threads.get(f.fake.threadsIn("proj-1")[0]!.threadId)!.projectId = "proj-2";
     expect(await f.host.service.getTaskStatus("bot-a", taskId)).toMatchObject({ status: "unknown" });
-    expect((await refusal(f.host.service.stopTask("bot-a", taskId))).code).toBe("task_not_found");
+    expect((await refusal(f.host.service.stopTask("bot-a", taskId))).code).toBe("conflict");
     expect(f.fake.calls.filter((entry) => entry.tool === "t3_thread_interrupt")).toHaveLength(0);
   });
 
@@ -314,6 +329,15 @@ describe("tasks", () => {
     expect(stopped).toMatchObject({ status: "stopped", interrupt: "interrupt_requested" });
     const interrupt = f.fake.calls.find((entry) => entry.tool === "t3_thread_interrupt")!;
     expect(interrupt.args.clientRequestId).toBe(`omb-${taskId}-stop`);
+  });
+
+  it("does not call interrupt after T3 reports the Thread completed", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const { taskId } = await start(f);
+    f.fake.setStatus(f.fake.threadsIn("proj-1")[0]!.threadId, "completed");
+    expect((await refusal(f.host.service.stopTask("bot-a", taskId))).code).toBe("conflict");
+    expect(f.fake.calls.filter((entry) => entry.tool === "t3_thread_interrupt")).toHaveLength(0);
   });
 
   it("refuses every operation after unbind, while the tasks stay in the ledger and work again after rebinding the same project", async () => {
@@ -421,6 +445,122 @@ describe("a launch of unknown outcome", () => {
     f.fake.removeProject("proj-1");
     expect((await refusal(start(f))).code).toBe("project_gone");
     expect(f.host.service.snapshot().tasks.total).toBe(0);
+  });
+
+  it("queues follow-ups on the bound Thread, serializes them, and deduplicates identical messages", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    const one = await f.host.service.call("bot-a", { action: "send_message", taskId: started.taskId, message: "Add one more measurement." }) as Record<string, unknown>;
+    const duplicate = await f.host.service.call("bot-a", { action: "send_message", taskId: started.taskId, message: "Add one more measurement." }) as Record<string, unknown>;
+    const two = await f.host.service.call("bot-a", { action: "send_message", taskId: started.taskId, message: "Stop after the next sample." }) as Record<string, unknown>;
+    const sends = f.fake.calls.filter((call) => call.tool === "t3_thread_send");
+    expect(sends).toHaveLength(2);
+    expect(sends.map((call) => call.args.threadId)).toEqual([f.fake.threadsIn("proj-1")[0]!.threadId, f.fake.threadsIn("proj-1")[0]!.threadId]);
+    expect(sends.map((call) => call.args.mode)).toEqual(["queue", "queue"]);
+    expect(sends.map((call) => call.args.clientRequestId)).toEqual([one.operationId, two.operationId].map((id) => `omb-${started.taskId}-${id}`));
+    expect(duplicate).toMatchObject({ operationId: one.operationId, deduplicated: true, status: "accepted" });
+    expect(f.fake.launches()).toHaveLength(1);
+    expect(f.fake.threadsIn("proj-1")).toHaveLength(1);
+  });
+
+  it("reads the current T3 state before a follow-up and refuses while an approval or question is pending", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    const thread = f.fake.threadsIn("proj-1")[0]!;
+    f.fake.setStatus(thread.threadId, "waiting", { waitingForInput: true, pendingRequestCount: 1 });
+    expect((await refusal(f.host.service.sendMessage("bot-a", started.taskId, "Continue anyway."))).code).toBe("conflict");
+    expect(f.fake.calls.filter((call) => call.tool === "t3_thread_send")).toHaveLength(0);
+  });
+
+  it("emits a persisted one-time running notification after launch is accepted", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    f.clock.now += 30_000;
+    await f.host.service.syncTrackedTasks();
+    expect(f.omb.messages.get("bot-a-main")?.map((message) => message.text)).toHaveLength(1);
+    expect(f.omb.messages.get("bot-a-main")?.[0]?.text).toContain("research task started");
+    expect(f.omb.messages.get("bot-a-main")?.[0]?.text).toContain(started.taskId);
+    expect(await f.reopen().service.syncTrackedTasks()).toEqual({ checked: 0 });
+    expect(f.omb.messages.get("bot-a-main")).toHaveLength(1);
+  });
+
+  it("does not resend an unknown follow-up after restart; read-only reconciliation finds T3's original message", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    f.fake.hook("t3_thread_send", { dropResponse: true });
+    const sent = await f.host.service.call("bot-a", { action: "send_message", taskId: started.taskId, message: "Collect one final metric." }) as Record<string, unknown>;
+    expect(sent).toMatchObject({ status: "unknown", outcomeUnknown: true });
+    const restarted = f.reopen();
+    const status = await restarted.service.getTaskStatus("bot-a", started.taskId) as { operations: Array<{ operationId: string; status: string }> };
+    expect(status.operations).toContainEqual(expect.objectContaining({ operationId: sent.operationId, status: "accepted" }));
+    expect(f.fake.calls.filter((call) => call.tool === "t3_thread_send")).toHaveLength(1);
+  });
+
+  it("requires an owner retry decision and reuses the same follow-up clientRequestId", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    f.fake.hook("t3_thread_send", { dropBefore: true });
+    const sent = await f.host.service.call("bot-a", { action: "send_message", taskId: started.taskId, message: "Check the last result." }) as Record<string, unknown>;
+    expect(sent).toMatchObject({ status: "unknown", outcomeUnknown: true });
+    expect(f.fake.calls.filter((call) => call.tool === "t3_thread_send")).toHaveLength(1);
+    const retried = await f.host.service.retryOperation(started.taskId, String(sent.operationId));
+    expect(retried).toMatchObject({ operationId: sent.operationId, status: "accepted", resent: true });
+    const sends = f.fake.calls.filter((call) => call.tool === "t3_thread_send");
+    expect(sends).toHaveLength(2);
+    expect(sends[0]!.args.clientRequestId).toBe(sends[1]!.args.clientRequestId);
+  });
+
+  it("polls only tracked tasks, notifies the Bot's main conversation once, and includes the untouched T3 result excerpt", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    const thread = f.fake.threadsIn("proj-1")[0]!;
+    f.fake.setStatus(thread.threadId, "completed");
+    f.fake.addMessage(thread.threadId, "assistant", "Finished with value=0.125");
+    f.clock.now += 30_000;
+    expect(await f.host.service.syncTrackedTasks()).toEqual({ checked: 1 });
+    const notices = f.omb.messages.get("bot-a-main") ?? [];
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.text).toContain(started.taskId);
+    expect(notices[0]!.text).toContain(thread.threadId);
+    expect(notices[0]!.text).toContain("Verbatim excerpt from T3 output:\nFinished with value=0.125");
+    expect(f.omb.messages.get("bot-b-main") ?? []).toHaveLength(0);
+    expect(f.omb.unread.has("bot-a:bot-a-main")).toBe(true);
+    expect(await f.reopen().service.syncTrackedTasks()).toEqual({ checked: 0 });
+    expect(f.omb.messages.get("bot-a-main")).toHaveLength(1);
+  });
+
+  it("reports approval or question waiting without attempting an OMB-side approval", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    const thread = f.fake.threadsIn("proj-1")[0]!;
+    f.fake.setStatus(thread.threadId, "waiting", { waitingForInput: true, pendingRequestCount: 1 });
+    f.clock.now += 30_000;
+    await f.host.service.syncTrackedTasks();
+    const notices = f.omb.messages.get("bot-a-main") ?? [];
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.text).toContain("pending approval or question");
+    expect(notices[0]!.text).toContain(started.taskId);
+    expect(f.fake.calls.some((call) => call.tool === "t3_pending_request")).toBe(false);
+  });
+
+  it("preserves unknown for unrecognized T3 statuses and prevents shared-workspace parallel starts", async () => {
+    const f = await setup();
+    await f.host.service.bind("bot-a", { projectId: "proj-1" });
+    const started = await start(f);
+    expect((await refusal(start(f))).code).toBe("conflict");
+    const thread = f.fake.threadsIn("proj-1")[0]!;
+    f.fake.setStatus(thread.threadId, "future_status_v2");
+    f.clock.now += 30_000;
+    await f.host.service.syncTrackedTasks();
+    expect(await f.host.service.getTaskStatus("bot-a", started.taskId)).toMatchObject({ status: "unknown", t3Status: "future_status_v2" });
+    expect(f.fake.launches()).toHaveLength(1);
   });
 });
 

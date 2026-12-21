@@ -22,6 +22,9 @@ export type T3RuntimeMode = z.infer<typeof runtimeModeSchema>;
 
 export const TASK_STATUSES = ["pending-launch", "accepted", "running", "waiting-input", "completed", "failed", "stopped", "unknown"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+export const TASK_CONNECTION_STATES = ["connected", "disconnected", "unknown"] as const;
+export const TASK_SYNC_EVIDENCE = ["launch-response", "thread-read", "project-thread-list", "send-response", "transport-error"] as const;
+export const TASK_OPERATION_STATUSES = ["pending-send", "accepted", "failed", "unknown"] as const;
 
 const text = (max: number) => z.string().min(1).max(max);
 const CONTROL = /\p{Cc}/gu;
@@ -110,6 +113,24 @@ export const credentialsFileSchema = z.union([
 ]).transform((file) => ({ ...file, version: 2 as const }));
 export type CredentialsFile = z.infer<typeof credentialsFileSchema>;
 
+const operationId = z.string().regex(/^op_[0-9a-f]{32}$/u);
+const hash = z.string().regex(/^[0-9a-f]{64}$/u);
+const taskOperationSchema = z.strictObject({
+  id: operationId,
+  messageHash: hash,
+  clientRequestId: text(300),
+  sessionEpoch: z.string().regex(/^[0-9a-f]{16}$/u),
+  status: z.enum(TASK_OPERATION_STATUSES),
+  createdAt: stamp,
+  updatedAt: stamp,
+  message: z.string().max(4000).optional(),
+  t3MessageId: text(300).optional(),
+  runId: text(300).optional(),
+  error: z.string().max(600).optional(),
+  trackingReleasedAt: stamp.optional(),
+});
+export type TaskOperation = z.infer<typeof taskOperationSchema>;
+
 export const taskSchema = z.strictObject({
   id: z.string().regex(/^rt_[0-9a-f]{16}$/u),
   botId: text(160),
@@ -123,6 +144,20 @@ export const taskSchema = z.strictObject({
   status: z.enum(TASK_STATUSES),
   t3Status: text(60).optional(),
   lastSeenAt: stamp.optional(),
+  /** Most recent successful or failed read-only sync, its evidence, and reachability are kept separately from task status. */
+  lastSyncAt: stamp.optional(),
+  nextSyncAt: stamp.optional(),
+  syncFailures: z.number().int().nonnegative().max(20).optional(),
+  connectionState: z.enum(TASK_CONNECTION_STATES).optional(),
+  syncEvidence: z.enum(TASK_SYNC_EVIDENCE).optional(),
+  lastStateChangeAt: stamp.optional(),
+  lastRunId: text(300).optional(),
+  notificationPending: z.boolean().optional(),
+  connectionNotificationPending: z.boolean().optional(),
+  /** At-most-once in the OMB main conversation; the persisted marker is also embedded in the message for crash recovery. */
+  notificationKeys: z.array(text(200)).max(100).optional(),
+  /** Stable clientRequestIds for extra messages sent to this existing Thread. */
+  operations: z.array(taskOperationSchema).max(50).optional(),
   createdAt: stamp,
   updatedAt: stamp,
   error: z.string().max(600).optional(),
