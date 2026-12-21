@@ -84,9 +84,51 @@ The unexpected `serverInstallation.baseDir` value was investigated without makin
 
 A fresh, model-free filesystem check was attempted with `sandbox-exec`, allowing writes only beneath a new temporary directory. The simple confinement probe worked after canonicalizing the temporary path, but T3 itself exited before listening with exit status 134 and a native allocator error (`LowLevelAlloc arithmetic overflow`). A direct `fs_usage` trace was unavailable because `sudo -n` reported that a password is required. The temporary test directories were removed, and no port-3774 process remained. These checks did not produce evidence that T3 wrote to `~/.t3`, but they also cannot prove that it did not.
 
-**Safety gate result: not passed.** The CLI contract, launcher path, Environment ID checks, and previously observed temporary Project location support the intended separation. However, the requested filesystem-wide empirical non-write confirmation remains unavailable. To follow the user's stop condition, no provider/model enumeration or real-model `start_task`/`t3_thread_send` was run in this follow-up. Added model turns: 0. The Project default model and live `modelSelection` values remain unverified; the earlier T3 error only established that launch requires `modelSelection` when a Project has no default.
+**Safety gate result at this stage: not passed.** The CLI contract, launcher path, Environment ID checks, and previously observed temporary Project location supported the intended separation, but the filesystem-wide write trace was unavailable. No provider/model enumeration or model turn was run at that stage. The user then explicitly authorized a normal isolated startup and read-only before/after metadata check; its result is recorded below.
 
-The prior temporary server did not target port 3773 and the new sandboxed attempt never reached server startup. No development T3 command or project/thread operation was issued during this investigation. A fresh successful two-turn scenario remains unverified and needs another explicit run after the filesystem-write gate can be observed reliably.
+The prior temporary server did not target port 3773 and the sandboxed attempt never reached server startup. No development T3 command or project/thread operation was issued during that investigation.
+
+## Normal-start isolated live scenario (2026-12-21)
+
+This follow-up used the user-authorized normal T3 0.1.16 startup, with no `sandbox-exec`, no sudo, no push/deploy, and no launchd changes. The temporary server listened only on `127.0.0.1:3774`, with `T3CODE_HOME` and `--base-dir` both set to `/private/tmp/omb-phase2-live.r16PJ6/base`. It announced Environment ID `191a1b20-4b95-49c2-9778-2aa1fbdaf67d`. The verification Project ID was `2406e12e-7485-4f13-acc6-b0955920ee56`.
+
+Before any model turn, an isolated Research T3 host completed OAuth with `approval-required`, pinned that Environment ID, and bound `phase2-live-research-bot` to the Project with `approval-required`. The Project had no default model, so the saved Research T3 connection was given `modelSelection: { "instanceId": "codex", "model": "gpt-6-luna" }` before launching.
+
+### Provider and model discovery
+
+The real T3 MCP `orchestrator_capabilities` response reported these provider instances:
+
+| Instance | T3 status | Models returned by capability search | Omitted by T3 response |
+| --- | --- | --- | ---: |
+| `codex` (Codex) | enabled, no constraints, `canRunChildTask: true` | `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` | 1 |
+| `claudeAgent` (Claude) | enabled, no constraints, `canRunChildTask: true` | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`, `claude-haiku-5-5` | 10 |
+| `cursor`, `opencode`, `antigravity`, `fx`, `kiro`, `muse`, `pi` | disabled | none returned as usable | — |
+
+The T3 `t3_thread_launch` schema accepts `modelSelection` as an object with required string fields `instanceId` and `model`, plus optional object `options`. OpenMausBot's current connection schema is stricter and supports only the required pair; this was enough for `codex` / `gpt-6-luna`. T3's same schema listed runtime modes `approval-required`, `auto-accept-edits`, `auto`, and `full-access`; the tested Thread's runtime mode remained `approval-required`. Capability responses include omitted-model counts, so the IDs above are the returned results, not an exhaustive catalog.
+
+### Two-turn result
+
+Exactly two model turns were run, both on Codex `gpt-6-luna`; there was one `start_task` and one queued `send_message`/`t3_thread_send`. No retry occurred. Both prompts asked for one exact token and explicitly forbade file edits, tools, and commands. T3 history contains two `user_message` items and two `assistant_message` items; there are no tool items. The assistant replies were `PHASE2_TURN1_OK` and `PHASE2_TURN2_OK`.
+
+| Check | Result |
+| --- | --- |
+| `start_task` receipt | Passed: OMB returned HTTP 200 immediately with `accepted` / T3 `preparing`, and both requested/effective runtime modes were `approval-required`. |
+| First completion poll and notification | Passed with an observation race: the ledger showed `completed` before the notification append was visible to the observer. After the next poll interval, exactly one completion notice was observed and its notification key was persisted. The first notice body was not captured because its text assertion ran before that append; the original T3 result is confirmed in T3 history. |
+| Same-Thread follow-up | Passed: queued `send_message` returned `accepted` with delivery `started`, operation run ordinal 2, and the same task/Thread ID. No new Thread was created. |
+| Second completion and dedupe | Passed: one completion notice containing the verbatim `PHASE2_TURN2_OK` result was observed before and after an additional poll interval. |
+| T3 history and OMB task ledger | Passed: one Thread in the bound Project; run ordinals 1 and 2 both completed on `gpt-6-luna`; ledger status `completed`, one accepted follow-up operation, and two persisted notification keys. |
+| Other Bot / ALL room | Passed in the isolated OpenMausBot host fixture: zero messages were appended to the other Bot's main conversation or the ALL-room fixture. |
+| Development T3 target | No connection or operation was made to port 3773. The research process's only socket was its listener on `127.0.0.1:3774`; its open SQLite/WAL files were all under the temporary base directory. |
+
+The OpenMausBot notification destination was an isolated `FakeOmbStore` main-conversation fixture, not the production OpenMausBot database or UI. The first and second host-driver processes used separate in-memory message fixtures, while the Research T3 task ledger persisted in the temporary OMB directory. The first notification count and the second notification text/count are recorded separately above; this run does not verify persistence of conversation messages across an actual OpenMausBot process restart.
+
+### Data separation and cleanup
+
+T3's temporary base contained `userdata/statev2.sqlite`, the environment ID, trace/provider logs, and server secrets. T3 settings were held in that base's database; there was no separate `userdata/settings.json`. The Project and Thread/run history were read from the temporary server's database. OpenMausBot's temporary settings, OAuth credentials, and task ledger were stored under the separate temporary `omb/private` directory. The T3 process had open handles to the temporary SQLite/WAL only, and `lsof` showed no open handle under `/Users/sora/.t3/userdata`. The temporary T3 process was stopped and the full temporary tree was deleted; port 3774 had no listener afterward.
+
+The permitted metadata comparison found `/Users/sora/.t3/userdata/settings.json`, `environment-id`, and `logs/boot-service.log` unchanged. The development `statev2.sqlite` grew from 1,146,941,440 bytes (mtime `1797857619`) before the test to 1,150,844,928 bytes (mtime `1797858301`) while it ran, then to 1,151,684,608 bytes (mtime `1797858390`) after the research T3 process had stopped. Because the development service was left running and the database continued changing after the isolated process exited, the change is consistent with concurrent development-T3 activity; its exact cause was not inspected. The research T3 process had no socket to port 3773 and no open handle to that database. This is strong evidence of no direct connection or open-file interaction by the research process, while the development database metadata itself was not static during the observation window.
+
+The post-run verifier initially classified T3 history by `createdBy`; T3 labels both message types with `createdBy: "agent"`. The verifier returned a message-count mismatch, so the history was re-read using the authoritative `type` field and confirmed as exactly two `user_message` plus two `assistant_message` items and two completed runs. No model call was repeated to correct the verifier.
 
 ## Phase 3 handoff
 
