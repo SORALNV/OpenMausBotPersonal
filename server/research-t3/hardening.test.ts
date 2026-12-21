@@ -516,7 +516,7 @@ describe("the fake T3 holds every call to T3's real input schemas", () => {
       expect(error!.outcomeUnknown).toBe(false);
     }
     expect(f.fake.rejected.splice(0)).toHaveLength(bad.length);
-    expect(Object.keys(T3_TOOL_SCHEMAS).sort()).toEqual(["t3_environment_read", "t3_project_list", "t3_project_read", "t3_thread_interrupt", "t3_thread_launch", "t3_thread_list", "t3_thread_read", "t3_thread_send"]);
+    expect(Object.keys(T3_TOOL_SCHEMAS).sort()).toEqual(["orchestrator_capabilities", "t3_environment_read", "t3_project_list", "t3_project_read", "t3_thread_configure", "t3_thread_interrupt", "t3_thread_launch", "t3_thread_list", "t3_thread_read", "t3_thread_send", "t3_thread_transfer"]);
     expect(schemaProblem(T3_TOOL_SCHEMAS.t3_thread_launch!, { title: "t", message: "m", projectId: "p", clientRequestId: "c", generateTitle: false, modelSelection: { instanceId: "i", model: "m" } })).toBeNull();
     expect(schemaProblem(T3_TOOL_SCHEMAS.t3_thread_launch!, { title: "t", runtimeMode: "root" })).toContain("runtimeMode");
   });

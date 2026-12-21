@@ -6,11 +6,13 @@ import { z } from "zod";
 import { environmentIdOnDisk, validResearchBaseDir } from "./base-dir.ts";
 import { ResearchConnector, interpretThread, type T3Item, type T3Thread } from "./connector.ts";
 import { isResearchError, ResearchError } from "./errors.ts";
+import { buildHandoffPackage, createHandoffId, HandoffStore, renderHandoffMarkdown } from "./handoff.ts";
+import { capabilityProvider, failureKind, modelSelectionKey, policyDefaults, sameModelSelection, switchConditionFor, validatePolicy, validateSelection } from "./model-policy.ts";
 import { T3McpClient } from "./mcp-client.ts";
 import { defaultRunCli, issueApproverSession, runMcpOAuth, type RunCli } from "./oauth-setup.ts";
 import {
-  DEFAULT_RESEARCH_BASE_URL, MAX_INSTRUCTIONS, MAX_TITLE, runtimeModeSchema, settingsInputSchema, validateBaseUrl,
-  type Binding, type Connection, type OAuthAccessLevel, type ResearchTask, type SettingsInput, type T3RuntimeMode, type TaskOperation,
+  DEFAULT_RESEARCH_BASE_URL, MAX_INSTRUCTIONS, MAX_TITLE, modelPolicyInputSchema, modelSelectionSchema, runtimeModeSchema, settingsInputSchema, validateBaseUrl,
+  type Binding, type CapabilitiesSnapshot, type Connection, type ModelPolicy, type ModelSelection, type OAuthAccessLevel, type ResearchTask, type SettingsInput, type T3RuntimeMode, type TaskOperation,
 } from "./schemas.ts";
 import type { ResearchT3Store } from "./store.ts";
 import { resolveWorkspacePath } from "./workspace-path.ts";
@@ -22,6 +24,7 @@ export const toolArgsSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("list_tasks") }),
   z.strictObject({ action: z.literal("start_task"), title: z.string().trim().min(1).max(MAX_TITLE), instructions: z.string().trim().min(1).max(MAX_INSTRUCTIONS) }),
   z.strictObject({ action: z.literal("send_message"), taskId, message: z.string().trim().min(1).max(4000) }),
+  z.strictObject({ action: z.literal("switch_task_model"), taskId, modelSelection: modelSelectionSchema, strategy: z.enum(["same-thread", "handoff"]) }),
   z.strictObject({ action: z.literal("get_task_status"), taskId }),
   z.strictObject({ action: z.literal("read_task"), taskId, after: z.number().int().min(0).optional() }),
   z.strictObject({ action: z.literal("stop_task"), taskId }),
@@ -31,6 +34,7 @@ export type ToolArgs = z.infer<typeof toolArgsSchema>;
 export interface ServiceDeps {
   store: ResearchT3Store;
   connector: ResearchConnector;
+  handoffs: HandoffStore;
   botExists(botId: string): boolean;
   /** OpenMausBot's data folder: a research project must lie outside it. */
   dataDir: string;
@@ -71,6 +75,7 @@ export class ResearchT3Service {
   private readonly launching = new Set<string>();
   private connecting = false;
   private readonly chains = new Map<string, Promise<unknown>>();
+  private readonly capabilityCache = new Map<string, CapabilitiesSnapshot>();
   private readonly home: string;
   private readonly deps: ServiceDeps;
 
@@ -126,7 +131,7 @@ export class ResearchT3Service {
 
   private available(): void { const status = this.store.status(); if (!status.ok) throw new ResearchError("store_unavailable", status.reason); }
 
-  async bind(botId: string, input: { projectId: string; expectedRevision?: number; runtimeMode?: T3RuntimeMode }): Promise<Binding> {
+  async bind(botId: string, input: { projectId: string; expectedRevision?: number; runtimeMode?: T3RuntimeMode; purpose?: string | null; modelPolicy?: ModelPolicy | null }): Promise<Binding> {
     this.available();
     if (!this.deps.botExists(botId)) throw new ResearchError("invalid_request", "No such Bot.", { status: 404 });
     if (!/^[\w:.-]{1,300}$/u.test(input.projectId)) throw new ResearchError("invalid_request", "Choose a project from the list.");
@@ -135,13 +140,70 @@ export class ResearchT3Service {
     const project = await this.deps.connector.readProject(input.projectId);
     if (!project) throw new ResearchError("project_gone", "That project no longer exists in the research T3.");
     const workspacePath = resolveWorkspacePath(project.workspaceRoot, this.deps.dataDir);
+    const modelPolicy = input.modelPolicy ? await this.validateModelPolicy(input.modelPolicy) : input.modelPolicy;
     const existing = this.store.binding(botId);
     const open = existing && existing.projectId !== input.projectId ? this.store.tasksFor(botId, existing.environmentId, existing.projectId).filter(UNRESOLVED_LAUNCH) : [];
     if (open.length) {
       throw new ResearchError("launch_outstanding", `A launch for the current project is of unknown outcome (${idsOf(open)}). Reconcile it or explicitly release OpenMausBot tracking before binding the other project.`);
     }
     return this.store.putBinding({ botId, environmentId: connection.environmentId, projectId: input.projectId, workspacePath,
-      ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}) }, input.expectedRevision);
+      ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}), ...(input.purpose !== undefined ? { purpose: input.purpose ?? "" } : {}),
+      ...(modelPolicy !== undefined ? { modelPolicy } : {}) }, input.expectedRevision);
+  }
+
+  async capabilities(search?: string, refresh = false): Promise<CapabilitiesSnapshot> {
+    this.available();
+    const connection = this.store.connection();
+    if (!connection?.environmentId) throw new ResearchError("not_connected", "The research T3 is not connected.");
+    const query = search?.trim().slice(0, 120) ?? "";
+    const key = `${connection.environmentId}\n${query.toLowerCase()}`;
+    const cached = this.capabilityCache.get(key);
+    if (!refresh && cached && this.now() - cached.fetchedAt < 60_000) return cached;
+    const answer = await this.deps.connector.capabilities(query || undefined);
+    if (answer.environmentId !== connection.environmentId) throw new ResearchError("environment_mismatch", "T3 capabilities came from a different environment.");
+    const snapshot: CapabilitiesSnapshot = { ...answer, fetchedAt: this.now(), complete: answer.providers.every((provider) => !provider.omittedModels) };
+    this.capabilityCache.set(key, snapshot);
+    return snapshot;
+  }
+
+  private async selectionCapabilities(selection: ModelSelection): Promise<CapabilitiesSnapshot> {
+    const base = await this.capabilities();
+    const provider = capabilityProvider(base, selection.instanceId);
+    if (provider?.models.some((model) => model.id === selection.model) || !provider?.omittedModels) return base;
+    return this.capabilities(`${selection.instanceId} ${selection.model}`, true);
+  }
+
+  private async validateSelectionFromT3(selection: ModelSelection): Promise<ModelSelection> {
+    return validateSelection(await this.selectionCapabilities(selection), selection);
+  }
+
+  private async validateModelPolicy(policy: ModelPolicy): Promise<ModelPolicy> {
+    const parsed = modelPolicyInputSchema.safeParse(policy);
+    if (!parsed.success) throw new ResearchError("invalid_request", "The Bot's model policy is not valid.");
+    const validated = validatePolicy(parsed.data);
+    for (const selection of validated.allowedSelections ?? []) await this.validateSelectionFromT3(selection);
+    return validated;
+  }
+
+  private async selectForLaunch(binding: Binding): Promise<ModelSelection | undefined> {
+    const policy = policyDefaults(binding.modelPolicy);
+    const ordered = new Map(policy.allowedSelections.map((selection) => [modelSelectionKey(selection), selection]));
+    const primary = binding.modelPolicy
+      ? policy.defaultSelection ?? policy.priority.map((key) => ordered.get(key)).find((selection): selection is ModelSelection => Boolean(selection))
+      : this.store.connection()?.modelSelection;
+    if (!primary) return undefined;
+    try { return await this.validateSelectionFromT3(primary); }
+    catch (error) {
+      const condition = switchConditionFor(failureKind(error instanceof Error ? error.message : ""));
+      if (!policy.autoSwitch || !condition || !policy.switchConditions.includes(condition)) throw error;
+      const byKey = new Map(policy.allowedSelections.map((selection) => [modelSelectionKey(selection), selection]));
+      for (const key of policy.priority) {
+        const candidate = byKey.get(key);
+        if (!candidate || modelSelectionKey(candidate) === modelSelectionKey(primary)) continue;
+        try { return await this.validateSelectionFromT3(candidate); } catch { /* only a confirmed available candidate may be selected */ }
+      }
+      throw error;
+    }
   }
 
   unbind(botId: string): Binding {
@@ -316,6 +378,9 @@ export class ResearchT3Service {
     try { epoch = this.deps.connector.currentEpoch(); } catch { /* read-only history controls remain visible */ }
     return { tasks: this.store.allTasks().filter((task) => task.botId === botId).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map((task) => ({
       taskId: task.id, title: task.title, projectId: task.projectId, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
+      ...(task.modelSelection ? { modelSelection: task.modelSelection } : {}), ...(task.threadProviderInstanceId ? { providerInstanceId: task.threadProviderInstanceId } : {}), ...(task.threadModel ? { model: task.threadModel } : {}),
+      ...(task.failureKind ? { failureKind: task.failureKind } : {}), ...(task.handoffId ? { handoffId: task.handoffId } : {}),
+      ...(task.handoffFromTaskId ? { handoffFromTaskId: task.handoffFromTaskId } : {}), ...(task.handoffToTaskIds?.length ? { handoffToTaskIds: task.handoffToTaskIds } : {}),
       ...(task.runtimeMode ? { runtimeMode: task.runtimeMode } : {}), ...(task.effectiveRuntimeMode ? { effectiveRuntimeMode: task.effectiveRuntimeMode } : {}), ...(task.t3RuntimeMode ? { t3RuntimeMode: task.t3RuntimeMode } : {}),
       hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage && !task.trackingReleasedAt && task.effectiveRuntimeMode && epoch === task.sessionEpoch
         && this.store.binding(task.botId)?.enabled && this.store.binding(task.botId)?.environmentId === task.environmentId && this.store.binding(task.botId)?.projectId === task.projectId),
@@ -416,6 +481,9 @@ export class ResearchT3Service {
         : task.status === "waiting-input" ? "The task is waiting for the owner to approve or answer in the research T3." : task.note;
     return {
       taskId: task.id, title: task.title, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
+      ...(task.threadProviderInstanceId ? { providerInstanceId: task.threadProviderInstanceId } : {}), ...(task.threadModel ? { model: task.threadModel } : {}),
+      ...(task.modelSelection ? { modelSelection: task.modelSelection } : {}), ...(task.failureKind ? { failureKind: task.failureKind } : {}),
+      ...(task.handoffId ? { handoffId: task.handoffId } : {}), ...(task.handoffFromTaskId ? { handoffFromTaskId: task.handoffFromTaskId } : {}), ...(task.handoffToTaskIds?.length ? { handoffToTaskIds: task.handoffToTaskIds } : {}),
       ...(task.runtimeMode ? { runtimeMode: task.runtimeMode } : {}), ...(task.effectiveRuntimeMode ? { effectiveRuntimeMode: task.effectiveRuntimeMode } : {}), ...(task.t3RuntimeMode ? { t3RuntimeMode: task.t3RuntimeMode } : {}),
       ...(task.lastSeenAt ? { lastSeenAt: new Date(task.lastSeenAt).toISOString() } : {}), createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString(),
       ...(task.lastSyncAt ? { lastSyncAt: new Date(task.lastSyncAt).toISOString() } : {}), ...(task.syncEvidence ? { syncEvidence: task.syncEvidence } : {}),
@@ -468,14 +536,9 @@ export class ResearchT3Service {
         if (sent && after.notificationPending) this.store.patchTask(after.id, { notificationPending: false });
       }
       else if (after.status === "completed" || after.status === "failed" || after.status === "stopped") {
-        let detail: string | undefined;
-        if (after.status === "completed") {
-          try {
-            const { items } = await this.deps.connector.readThread(after, { limit: 3 });
-            const latest = [...items].reverse().find((item) => item.role === "assistant" || item.role === "agent");
-            if (latest?.text) detail = latest.text.slice(0, 1200);
-          } catch { /* a state notice is still useful when the final text is not available */ }
-        }
+        // refresh() commits the terminal status and result text in the same atomic ledger write. A reader that sees
+        // completed can therefore never race ahead of the result used by the completion notice.
+        const detail = (after.status === "completed" || after.status === "failed") && after.resultText ? after.resultText.slice(0, 1200) : undefined;
         const sent = await this.emitTaskEvent(after, { key: `${runKey}:${after.status}`, kind: after.status, status: after.status, ...(detail ? { detail } : {}) });
         if (sent && after.notificationPending) this.store.patchTask(after.id, { notificationPending: false });
       }
@@ -564,10 +627,96 @@ export class ResearchT3Service {
       if (!effectiveRuntimeMode) throw new ResearchError("capability_denied", "The Research T3 OAuth credential is read-only. No task was created or sent.");
       stillActive();
       const title = args.title.replace(CONTROL, " ").trim().slice(0, MAX_TITLE) || "Research task";
+      const modelSelection = await this.selectForLaunch(current);
       const task = this.store.createTask({ botId, environmentId: current.environmentId, projectId: current.projectId, sessionEpoch: epoch, title, pendingMessage: args.instructions,
-        runtimeMode: current.runtimeMode, effectiveRuntimeMode });
+        sourceInstructions: args.instructions, ...(modelSelection ? { modelSelection } : {}), runtimeMode: current.runtimeMode, effectiveRuntimeMode });
       return this.serial(task.id, () => this.launchTask(task, args.instructions, current));
     });
+  }
+
+  /** Manual same-Thread change or a portable handoff into a new Thread. All task writes stay inside the Bot's binding. */
+  async switchTaskModel(botId: string, id: string, modelSelection: ModelSelection, strategy: "same-thread" | "handoff", requester: "owner" | "bot" = "owner", stillActive: () => void = () => {}) {
+    const initial = this.ownTask(botId, id);
+    const projectKey = `project:${initial.binding.environmentId}:${initial.binding.projectId}`;
+    return this.serial(projectKey, () => this.serial(id, async () => {
+      let { task, binding } = this.ownTask(botId, id);
+      const policy = policyDefaults(binding.modelPolicy);
+      if (requester === "bot" && !policy.allowBotSwitch) throw new ResearchError("capability_denied", "The owner has not allowed this Bot to request a model switch.");
+      if (!policy.allowedSelections.some((candidate) => sameModelSelection(candidate, modelSelection))) throw new ResearchError("capability_denied", "That model is not in this Bot's owner-approved candidate list.");
+      await this.validateSelectionFromT3(modelSelection);
+      const observed = await this.refresh(task);
+      await this.statusTransition(task, observed);
+      task = observed;
+      binding = this.unchangedBinding(botId, binding);
+      if (!task.t3ThreadId || task.trackingReleasedAt) throw new ResearchError("conflict", "This task has no tracked T3 Thread to switch.");
+      if (!TERMINAL.has(task.status)) throw new ResearchError("conflict", `Model switching is blocked while the Thread is ${task.status}. Finish or stop it and confirm its state first.`);
+      if ((task.operations ?? []).some((operation) => operation.status === "pending-send" || operation.status === "unknown" && !operation.trackingReleasedAt)) {
+        throw new ResearchError("launch_outstanding", "A follow-up message may still be in flight. Reconcile it before switching models.");
+      }
+      stillActive();
+      if (strategy === "same-thread") {
+        const currentProvider = task.threadProviderInstanceId ?? task.modelSelection?.instanceId;
+        if (!currentProvider || currentProvider !== modelSelection.instanceId) {
+          throw new ResearchError("conflict", "A same-Thread model change is allowed only within the confirmed current provider. Use a new-Thread handoff for another or unknown provider.");
+        }
+        const thread = await this.deps.connector.configureThread(task, modelSelection, () => { stillActive(); this.unchangedBinding(botId, binding); });
+        const updated = this.store.patchTask(task.id, { modelSelection, threadProviderInstanceId: thread.providerInstanceId ?? modelSelection.instanceId,
+          threadModel: thread.model ?? modelSelection.model, t3Status: thread.status, status: interpretThread(thread).status, lastSyncAt: this.now(),
+          syncEvidence: "thread-read", connectionState: "connected" });
+        return { ...this.view(updated), strategy, createdThread: false };
+      }
+      const competing = this.store.tasksFor(botId, binding.environmentId, binding.projectId).filter((other) => other.id !== task.id
+        && !other.trackingReleasedAt && (UNRESOLVED_LAUNCH(other) || other.t3ThreadId && ["accepted", "running", "waiting-input", "unknown"].includes(other.status)));
+      if (competing.length) throw new ResearchError("conflict", `The bound Project has another active or unknown task (${idsOf(competing)}). Reconcile it before handing this work to another Thread.`);
+      return this.createHandoff(task, binding, modelSelection, stillActive);
+    }));
+  }
+
+  async ownerSwitchTask(id: string, modelSelection: ModelSelection, strategy: "same-thread" | "handoff") {
+    const task = this.store.task(id);
+    if (!task) throw new ResearchError("task_not_found", "No such research task.");
+    return this.switchTaskModel(task.botId, id, modelSelection, strategy, "owner");
+  }
+
+  private async createHandoff(task: ResearchTask, binding: Binding, modelSelection: ModelSelection, stillActive: () => void) {
+    const read = await this.deps.connector.readThread(task, { limit: 80 });
+    if (read.thread.threadId !== task.t3ThreadId || read.thread.projectId !== binding.projectId) throw new ResearchError("task_not_found", "T3 reports the source Thread outside this Bot's bound Project.");
+    const activityRead = await this.deps.connector.readThread(task, { limit: 100, view: "activity" });
+    if (activityRead.thread.threadId !== task.t3ThreadId || activityRead.thread.projectId !== binding.projectId) throw new ResearchError("task_not_found", "T3 reports activity outside this Bot's bound Project.");
+    // Re-check after the network read and before persisting a package/task. The
+    // final launch hook checks once more just before the mutating T3 request.
+    const current = this.unchangedBinding(task.botId, binding);
+    stillActive();
+    const handoffId = createHandoffId();
+    const handoff = buildHandoffPackage({ handoffId, createdAt: this.now(), binding, task, thread: read.thread, items: read.items,
+      activityItems: activityRead.items, historyTruncated: read.hasMore || activityRead.hasMore });
+    const markdown = renderHandoffMarkdown(handoff);
+    const runtimeMode = cappedMode(binding.runtimeMode, this.deps.connector.currentOAuthAccess(), this.store.connection()?.oauthAccess ?? "read-only");
+    if (!runtimeMode) throw new ResearchError("capability_denied", "The Research T3 OAuth credential is read-only. No handoff Thread was created.");
+    let next: ResearchTask;
+    this.deps.handoffs.create(handoff);
+    try {
+      next = this.store.createTask({ botId: task.botId, environmentId: task.environmentId, projectId: task.projectId, sessionEpoch: this.deps.connector.currentEpoch(),
+        title: `Handoff: ${task.title}`, pendingMessage: markdown, sourceInstructions: markdown, modelSelection, handoffId, handoffFromTaskId: task.id,
+        runtimeMode: binding.runtimeMode, effectiveRuntimeMode: runtimeMode });
+    } catch (error) {
+      this.deps.handoffs.delete(handoffId);
+      throw error;
+    }
+    this.store.patchTask(task.id, { handoffToTaskIds: [...(task.handoffToTaskIds ?? []), next.id].slice(-20) });
+    const launched = await this.launchTask(next, markdown, current);
+    return { ...launched, strategy: "handoff", createdThread: true, handoffId, handoffFromTaskId: task.id };
+  }
+
+  readTaskHandoff(taskIdValue: string) {
+    if (!TASK_ID.test(taskIdValue)) throw new ResearchError("invalid_request", "That is not a research task id.");
+    const task = this.store.task(taskIdValue);
+    if (!task || !task.handoffId) throw new ResearchError("task_not_found", "This task has no saved handoff.");
+    const binding = this.store.binding(task.botId);
+    if (!binding?.enabled || binding.environmentId !== task.environmentId || binding.projectId !== task.projectId) throw new ResearchError("task_not_found", "The handoff is outside the current Bot binding.");
+    const value = this.deps.handoffs.read(task.handoffId);
+    if (value.json.scope.botId !== task.botId || value.json.scope.environmentId !== task.environmentId || value.json.scope.projectId !== task.projectId) throw new ResearchError("task_not_found", "The saved handoff belongs to another Bot or Project.");
+    return value;
   }
 
   private operationView(operation: TaskOperation) {
@@ -732,7 +881,7 @@ export class ResearchT3Service {
         thread = await this.deps.connector.launch(task, message, { runtimeMode: task.effectiveRuntimeMode ?? "approval-required", beforeSend: () => { this.unchangedBinding(task.botId, binding); } });
       } catch (error) {
         // Any failure after the request left is unknown unless T3 itself proved the launch did not run; unknown keeps the instructions and the clientRequestId.
-        if (isResearchError(error) && !error.outcomeUnknown) return this.view(this.store.patchTask(task.id, { status: "failed", error: error.message.slice(0, 500), pendingMessage: undefined }));
+        if (isResearchError(error) && !error.outcomeUnknown) return this.view(this.store.patchTask(task.id, { status: "failed", error: error.message.slice(0, 500), failureKind: failureKind(error.message, error.t3Code), pendingMessage: undefined }));
         return this.view(this.store.patchTask(task.id, { status: "unknown", error: "The launch outcome is unknown: T3 did not confirm it." }));
       }
       return this.view(this.adopted(task, thread));
@@ -752,7 +901,9 @@ export class ResearchT3Service {
     const actualMode = thread.runtimeMode ? runtimeModeSchema.safeParse(thread.runtimeMode) : undefined;
     const current = this.store.task(id);
     const at = this.now();
-    return this.store.patchTask(id, { t3ThreadId: thread.threadId, status, t3Status: thread.status, ...(actualMode?.success ? { t3RuntimeMode: actualMode.data } : {}),
+    return this.store.patchTask(id, { t3ThreadId: thread.threadId, status, t3Status: thread.status,
+      ...(thread.providerInstanceId ? { threadProviderInstanceId: thread.providerInstanceId } : {}), ...(thread.model ? { threadModel: thread.model } : {}),
+      ...(actualMode?.success ? { t3RuntimeMode: actualMode.data } : {}),
       lastSeenAt: at, lastSyncAt: at, nextSyncAt: at + POLL_ACTIVE_MS, syncFailures: 0, connectionState: "connected", syncEvidence: "launch-response",
       ...(current?.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
       ...(thread.latestRunId ? { lastRunId: thread.latestRunId } : {}), ...(current?.status !== status ? { lastStateChangeAt: at } : {}),
@@ -806,6 +957,10 @@ export class ResearchT3Service {
     try {
       const { thread, items } = await this.deps.connector.readThread(task, { limit: 20 });
       const { status, note } = interpretThread(thread);
+      const completedRunItems = status === "completed" || status === "failed" ? [...items].reverse().filter((item) =>
+        (item.type === "assistant_message" || item.type === "message" && (item.role === "assistant" || item.role === "agent"))
+        && (!thread.latestRunId || !item.runId || item.runId === thread.latestRunId)) : [];
+      const resultText = completedRunItems[0]?.text.slice(0, 4000);
       const actualMode = thread.runtimeMode ? runtimeModeSchema.safeParse(thread.runtimeMode) : undefined;
       const at = this.now();
       const operations = (task.operations ?? []).map((operation) => {
@@ -817,7 +972,11 @@ export class ResearchT3Service {
         syncFailures: 0, connectionState: "connected", syncEvidence: "thread-read", ...(status !== task.status ? { lastStateChangeAt: at } : {}),
         ...(task.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
         ...(status !== task.status && (status === "running" || status === "waiting-input" || TERMINAL.has(status)) ? { notificationPending: true } : {}),
-        ...(thread.latestRunId ? { lastRunId: thread.latestRunId } : {}), error: undefined, note, operations,
+        ...(thread.latestRunId ? { lastRunId: thread.latestRunId } : {}),
+        ...(thread.providerInstanceId ? { threadProviderInstanceId: thread.providerInstanceId } : {}), ...(thread.model ? { threadModel: thread.model } : {}),
+        ...(resultText ? { resultText, ...(thread.latestRunId ? { resultRunId: thread.latestRunId } : {}) } : {}),
+        ...(status === "failed" ? { failureKind: failureKind(resultText ?? note ?? "") } : { failureKind: undefined }),
+        error: undefined, note, operations,
         ...(actualMode?.success ? { t3RuntimeMode: actualMode.data } : {}) });
     } catch (error) {
       if (!isResearchError(error)) throw error;
@@ -879,6 +1038,7 @@ export class ResearchT3Service {
       case "list_tasks": return this.listTasks(botId);
       case "start_task": return this.startTask(botId, args, stillActive);
       case "send_message": return this.sendMessage(botId, args.taskId, args.message, stillActive);
+      case "switch_task_model": return this.switchTaskModel(botId, args.taskId, args.modelSelection, args.strategy, "bot", stillActive);
       case "get_task_status": return this.getTaskStatus(botId, args.taskId);
       case "read_task": return this.readTask(botId, args.taskId, args.after);
       case "stop_task": return this.stopTask(botId, args.taskId);

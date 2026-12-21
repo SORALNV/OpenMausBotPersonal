@@ -1,16 +1,19 @@
 import { z } from "zod";
 import { isResearchError, ResearchError } from "../research-t3/errors.ts";
-import { runtimeModeSchema } from "../research-t3/schemas.ts";
+import { modelPolicyInputSchema, modelSelectionSchema, runtimeModeSchema } from "../research-t3/schemas.ts";
 import type { ResearchT3Service } from "../research-t3/service.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const connectBody = z.strictObject({ confirmEnvironmentChange: z.boolean().optional() });
 const disconnectBody = z.strictObject({});
 const pruneBody = z.strictObject({ olderThanDays: z.number().int().min(0).max(3650).optional(), botId: z.string().min(1).max(160).optional() });
-const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expectedRevision: z.number().int().min(0).optional(), runtimeMode: runtimeModeSchema.optional() });
+const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expectedRevision: z.number().int().min(0).optional(), runtimeMode: runtimeModeSchema.optional(),
+  purpose: z.string().max(2000).nullable().optional(), modelPolicy: modelPolicyInputSchema.nullable().optional() });
+const switchBody = z.strictObject({ modelSelection: modelSelectionSchema, strategy: z.enum(["same-thread", "handoff"]) });
 
 const binding = (value: ReturnType<ResearchT3Service["bindingFor"]>) => value && ({ botId: value.botId, projectId: value.projectId, workspacePath: value.workspacePath, enabled: value.enabled,
-  runtimeMode: value.runtimeMode, ...(value.disabledReason ? { disabledReason: value.disabledReason } : {}), revision: value.revision, createdAt: value.createdAt, updatedAt: value.updatedAt });
+  runtimeMode: value.runtimeMode, ...(value.purpose !== undefined ? { purpose: value.purpose } : {}), ...(value.modelPolicy ? { modelPolicy: value.modelPolicy } : {}),
+  ...(value.disabledReason ? { disabledReason: value.disabledReason } : {}), revision: value.revision, createdAt: value.createdAt, updatedAt: value.updatedAt });
 
 /** Owner-only settings for the research T3 integration. Nothing here returns the credential; a Bot has no way to reach it. */
 export function createResearchT3Routes(deps: { service: ResearchT3Service }): RouteHandler {
@@ -46,6 +49,10 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service }): Ro
       if (method === "POST" && path === "/api/research-t3/connect") { await service.connect(await body(connectBody)); return json(res, 200, service.snapshot()); }
       if (method === "POST" && path === "/api/research-t3/disconnect") { await body(disconnectBody); service.disconnect(); return json(res, 200, service.snapshot()); }
       if (method === "GET" && path === "/api/research-t3/projects") return json(res, 200, await service.projects());
+      if (method === "GET" && path === "/api/research-t3/capabilities") {
+        const url = new URL(req.url ?? "/api/research-t3/capabilities", "http://localhost");
+        return json(res, 200, await service.capabilities(url.searchParams.get("search") ?? undefined, url.searchParams.get("refresh") === "1"));
+      }
       if (method === "GET" && path === "/api/research-t3/tasks") return json(res, 200, service.listAllTasks());
       if (method === "POST" && path === "/api/research-t3/tasks/prune") return json(res, 200, service.pruneTasks(await body(pruneBody)));
       const reconcile = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/reconcile$/u);
@@ -54,6 +61,13 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service }): Ro
       if (method === "POST" && retry) { await body(z.strictObject({})); return json(res, 200, await service.retryUnknownTask(retry[1]!)); }
       const release = path.match(/^\/api\/research-t3\/tasks\/([\w-]+)\/release-tracking$/u);
       if (method === "POST" && release) { await body(z.strictObject({})); return json(res, 200, await service.releaseTracking(release[1]!)); }
+      const switchModel = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/switch$/u);
+      if (method === "POST" && switchModel) {
+        const input = await body(switchBody);
+        return json(res, 200, await service.ownerSwitchTask(switchModel[1]!, input.modelSelection, input.strategy));
+      }
+      const handoff = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/handoff$/u);
+      if (method === "GET" && handoff) return json(res, 200, service.readTaskHandoff(handoff[1]!));
       const operation = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/operations\/(op_[0-9a-f]{32})\/(reconcile|retry|release-tracking)$/u);
       if (method === "POST" && operation) {
         await body(z.strictObject({}));

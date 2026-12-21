@@ -6,7 +6,7 @@ import { writeFileAtomic } from "../atomic.ts";
 import { ResearchError } from "./errors.ts";
 import {
   clipText, credentialsFileSchema, MAX_LEDGER_BYTES, MAX_TASKS, settingsFileSchema, taskSchema, tasksFileSchema,
-  type Binding, type Connection, type Credentials, type CredentialsFile, type DisabledReason, type ResearchTask, type SettingsFile, type T3RuntimeMode, type TasksFile,
+  type Binding, type Connection, type Credentials, type CredentialsFile, type DisabledReason, type ModelPolicy, type ModelSelection, type ResearchTask, type SettingsFile, type T3RuntimeMode, type TasksFile,
 } from "./schemas.ts";
 
 const MAX_FILE_BYTES = 8_000_000;
@@ -92,15 +92,17 @@ export class ResearchT3Store {
   }
 
   /** The one write path for bindings: unique per bot, and one project belongs to at most one enabled binding. */
-  putBinding(input: { botId: string; environmentId: string; projectId: string; workspacePath: string; runtimeMode?: Binding["runtimeMode"] }, expectedRevision?: number): Binding {
+  putBinding(input: { botId: string; environmentId: string; projectId: string; workspacePath: string; runtimeMode?: Binding["runtimeMode"]; purpose?: string; modelPolicy?: ModelPolicy | null }, expectedRevision?: number): Binding {
     this.writable();
-    const existing = this.file.bindings.find((binding) => binding.botId === input.botId);
+    const existing = this.file.bindings.find((binding) => binding.botId === input.botId) as Binding | undefined;
     if (expectedRevision !== undefined && (existing?.revision ?? 0) !== expectedRevision) throw new ResearchError("conflict", "The binding changed since it was read. Reload and try again.");
     const taken = this.file.bindings.find((binding) => binding.enabled && binding.botId !== input.botId && binding.environmentId === input.environmentId && binding.projectId === input.projectId);
     if (taken) throw new ResearchError("project_taken", "That project is already bound to another Bot.");
     const at = this.now();
     const next: Binding = { botId: input.botId, environmentId: input.environmentId, projectId: input.projectId, workspacePath: input.workspacePath,
       runtimeMode: input.runtimeMode ?? existing?.runtimeMode ?? "approval-required", enabled: true,
+      ...(input.purpose !== undefined ? (input.purpose ? { purpose: input.purpose } : {}) : existing?.purpose ? { purpose: existing.purpose } : {}),
+      ...(input.modelPolicy !== undefined ? (input.modelPolicy ? { modelPolicy: input.modelPolicy } : {}) : existing?.modelPolicy ? { modelPolicy: existing.modelPolicy } : {}),
       createdAt: existing?.createdAt ?? at, updatedAt: at, revision: (existing?.revision ?? 0) + 1 };
     this.saveSettings({ ...this.file, bindings: [...this.file.bindings.filter((binding) => binding.botId !== input.botId), next] });
     return { ...next };
@@ -123,11 +125,14 @@ export class ResearchT3Store {
   }
 
   /** The row is durable before the caller touches the network, so a crash mid-launch leaves a task to reconcile, never a lost thread. */
-  createTask(input: { botId: string; environmentId: string; projectId: string; sessionEpoch: string; title: string; pendingMessage: string; runtimeMode: T3RuntimeMode; effectiveRuntimeMode: T3RuntimeMode }): ResearchTask {
+  createTask(input: { botId: string; environmentId: string; projectId: string; sessionEpoch: string; title: string; pendingMessage: string; runtimeMode: T3RuntimeMode; effectiveRuntimeMode: T3RuntimeMode;
+    sourceInstructions?: string; modelSelection?: ModelSelection; handoffId?: string; handoffFromTaskId?: string }): ResearchTask {
     this.writable();
     const id = `rt_${randomBytes(8).toString("hex")}`, at = this.now();
     const task: ResearchTask = { id, botId: input.botId, environmentId: input.environmentId, projectId: input.projectId, clientRequestId: `omb-${id}`,
       sessionEpoch: input.sessionEpoch, title: input.title, status: "pending-launch", createdAt: at, updatedAt: at, pendingMessage: input.pendingMessage,
+      ...(input.sourceInstructions ? { sourceInstructions: input.sourceInstructions } : {}), ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+      ...(input.handoffId ? { handoffId: input.handoffId } : {}), ...(input.handoffFromTaskId ? { handoffFromTaskId: input.handoffFromTaskId } : {}),
       ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}), ...(input.effectiveRuntimeMode ? { effectiveRuntimeMode: input.effectiveRuntimeMode } : {}) };
     const next = [...this.tasks, task], bytes = Buffer.byteLength(JSON.stringify({ version: 1, tasks: next }));
     if (next.length > MAX_TASKS || bytes > MAX_LEDGER_BYTES) {
@@ -149,6 +154,7 @@ export class ResearchT3Store {
     if (cleaned.t3Status !== undefined) cleaned.t3Status = clipText(cleaned.t3Status, 60) || undefined;
     if (cleaned.error !== undefined) cleaned.error = clipText(cleaned.error, 600) || undefined;
     if (cleaned.note !== undefined) cleaned.note = clipText(cleaned.note, 400) || undefined;
+    if (cleaned.resultText !== undefined) cleaned.resultText = clipText(cleaned.resultText, 4000) || undefined;
     const merged = { ...existing, ...cleaned } as Record<string, unknown>;
     for (const key of Object.keys(merged)) if (merged[key] === undefined) delete merged[key];
     const keys = new Set([...Object.keys(existing), ...Object.keys(merged)]);

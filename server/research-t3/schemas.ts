@@ -38,8 +38,44 @@ export function clipText(value: string, max: number): string {
 export const T3_ID = /^[^\p{Cc}]{1,300}$/u;
 const stamp = z.number().int().nonnegative();
 
-export const modelSelectionSchema = z.strictObject({ instanceId: text(120), model: text(200) });
+const modelOptionValueSchema = z.union([z.string().max(120), z.boolean()]);
+export const modelSelectionSchema = z.strictObject({
+  instanceId: text(120), model: text(200),
+  options: z.record(z.string().min(1).max(120), modelOptionValueSchema).optional().refine((value) => !value || Object.keys(value).length <= 20, "Too many model options."),
+});
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;
+
+export const MODEL_SWITCH_CONDITIONS = ["rate-limited", "quota-exhausted", "model-unavailable", "authentication"] as const;
+export const modelSwitchConditionSchema = z.enum(MODEL_SWITCH_CONDITIONS);
+export type ModelSwitchCondition = z.infer<typeof modelSwitchConditionSchema>;
+export const modelPolicySchema = z.strictObject({
+  defaultSelection: modelSelectionSchema.nullable().optional(),
+  allowedSelections: z.array(modelSelectionSchema).max(20).optional(),
+  /** Stable keys derived by the owner UI from the allowed candidate list. */
+  priority: z.array(text(400)).max(20).optional(),
+  allowBotSwitch: z.boolean().optional(),
+  autoSwitch: z.boolean().optional(),
+  switchConditions: z.array(modelSwitchConditionSchema).max(MODEL_SWITCH_CONDITIONS.length).optional(),
+});
+export type ModelPolicy = z.infer<typeof modelPolicySchema>;
+
+export const modelOptionDefinitionSchema = z.looseObject({
+  id: text(120), values: z.array(modelOptionValueSchema).max(100), default: modelOptionValueSchema.nullish(),
+});
+export const capabilityModelSchema = z.looseObject({ id: text(200), label: text(200).optional(), options: z.array(modelOptionDefinitionSchema).max(50).optional() });
+export const capabilityProviderSchema = z.looseObject({
+  providerInstanceId: text(120), displayName: text(200).nullish(), driverKind: text(120),
+  constraints: z.array(z.string().max(500)).max(30).default([]), models: z.array(capabilityModelSchema).max(200).default([]),
+  omittedModels: z.number().int().nonnegative().optional(), canRunChildTask: z.boolean().optional(),
+});
+export const capabilitiesSchema = z.looseObject({
+  providers: z.array(capabilityProviderSchema).max(100),
+  features: z.record(z.string(), z.union([z.boolean(), z.string(), z.number()])).optional(),
+});
+export type ProviderCapabilities = z.infer<typeof capabilityProviderSchema> & { available: boolean; availability: "available" | "unavailable" | "unknown" };
+export type CapabilitiesSnapshot = { environmentId: string; fetchedAt: number; providers: ProviderCapabilities[]; features?: Record<string, boolean | string | number>; search?: string; complete: boolean };
+export const FAILURE_KINDS = ["rate-limited", "quota-exhausted", "model-unavailable", "authentication", "unknown"] as const;
+export type ProviderFailureKind = (typeof FAILURE_KINDS)[number];
 
 const connectionFields = {
   baseUrl: text(200),
@@ -71,6 +107,8 @@ export const bindingSchema = z.strictObject({
   projectId: text(300),
   workspacePath: text(4096),
   runtimeMode: runtimeModeSchema,
+  purpose: z.string().max(2000).optional(),
+  modelPolicy: modelPolicySchema.optional(),
   enabled: z.boolean(),
   disabledReason: z.enum(DISABLED_REASONS).optional(),
   createdAt: stamp,
@@ -137,10 +175,14 @@ export const taskSchema = z.strictObject({
   environmentId: text(200),
   projectId: text(300),
   t3ThreadId: text(300).optional(),
+  threadProviderInstanceId: text(120).optional(),
+  threadModel: text(200).optional(),
+  modelSelection: modelSelectionSchema.optional(),
   clientRequestId: z.string().regex(/^omb-rt_[0-9a-f]{16}$/u),
   /** The epoch of the credentials the launch was sent under: a same-id retry is only valid inside it. */
   sessionEpoch: z.string().regex(/^[0-9a-f]{16}$/u),
   title: text(MAX_TITLE),
+  sourceInstructions: z.string().max(MAX_INSTRUCTIONS).optional(),
   status: z.enum(TASK_STATUSES),
   t3Status: text(60).optional(),
   lastSeenAt: stamp.optional(),
@@ -161,6 +203,12 @@ export const taskSchema = z.strictObject({
   createdAt: stamp,
   updatedAt: stamp,
   error: z.string().max(600).optional(),
+  failureKind: z.enum(FAILURE_KINDS).optional(),
+  resultText: z.string().max(4000).optional(),
+  resultRunId: text(300).optional(),
+  handoffId: z.string().regex(/^rh_[0-9a-f]{16}$/u).optional(),
+  handoffFromTaskId: z.string().regex(/^rt_[0-9a-f]{16}$/u).optional(),
+  handoffToTaskIds: z.array(z.string().regex(/^rt_[0-9a-f]{16}$/u)).max(20).optional(),
   /** What the owner or the status mapping wants the Bot to know about the state (e.g. an idle thread, a rolled-back run). */
   note: z.string().max(400).optional(),
   /** Set when the owner declared a launch of unknown outcome abandoned; the status is then failed. */
@@ -189,6 +237,15 @@ export const settingsInputSchema = z.strictObject({
   modelSelection: modelSelectionSchema.nullable().optional(),
 });
 export type SettingsInput = z.infer<typeof settingsInputSchema>;
+
+export const modelPolicyInputSchema = modelPolicySchema.extend({
+  defaultSelection: modelSelectionSchema.nullable().optional(),
+  allowedSelections: z.array(modelSelectionSchema).max(20),
+  priority: z.array(text(400)).max(20),
+  allowBotSwitch: z.boolean(),
+  autoSwitch: z.boolean(),
+  switchConditions: z.array(modelSwitchConditionSchema).max(MODEL_SWITCH_CONDITIONS.length),
+});
 
 /** The connector accepts only a loopback IP literal and never the development T3's port. Returns the normalised origin. */
 export function validateBaseUrl(raw: string): string {

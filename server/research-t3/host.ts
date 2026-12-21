@@ -5,6 +5,7 @@ import type { Store } from "../store.ts";
 import { conversationLanguage, serverLine } from "../server-lines.ts";
 import { ResearchConnector } from "./connector.ts";
 import { isResearchError } from "./errors.ts";
+import { HandoffStore } from "./handoff.ts";
 import type { RunCli } from "./oauth-setup.ts";
 import { ResearchT3Service, toolArgsSchema } from "./service.ts";
 import { ResearchT3Store } from "./store.ts";
@@ -65,7 +66,7 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
     deps.store.patchTask(event.botId, threadId, { unread: true });
     return true;
   };
-  service = new ResearchT3Service({ store, connector, dataDir: deps.dataDir, botExists: (botId) => Boolean(deps.store.bot(botId)), onTaskEvent: deliverTaskEvent,
+  service = new ResearchT3Service({ store, connector, handoffs: new HandoffStore(deps.directory), dataDir: deps.dataDir, botExists: (botId) => Boolean(deps.store.bot(botId)), onTaskEvent: deliverTaskEvent,
     ...(deps.fetch ? { fetch: deps.fetch } : {}), ...(deps.now ? { now: deps.now } : {}), ...(deps.runCli ? { runCli: deps.runCli } : {}), ...(deps.home ? { home: deps.home } : {}), ...(deps.path ? { path: deps.path } : {}) });
   deps.store.onChange((change) => { if (change.type === "bot.deleted") service.botDeleted(change.botId); });
 

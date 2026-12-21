@@ -47,6 +47,11 @@ const binding = (over: Record<string, unknown> = {}) => ({
 const refuse = (status: number, code: string, error = "refused") => new ApiError(error, status, { error, code });
 
 /** A stateful fake of the owner routes; `over` replaces the answer to one route. */
+const capabilities = { environmentId: ENV, fetchedAt: 1, complete: false, providers: [
+  { providerInstanceId: "codex", displayName: "Codex", driverKind: "codex", constraints: [], models: [{ id: "gpt-test", options: [{ id: "reasoningEffort", values: ["low", "medium", "high"], default: "medium" }] }], omittedModels: 1, available: true, availability: "available" },
+  { providerInstanceId: "claudeAgent", displayName: "Claude", driverKind: "claudeAgent", constraints: [], models: [{ id: "claude-test", options: [{ id: "effort", values: ["low", "medium", "high"], default: "medium" }] }], omittedModels: 0, available: true, availability: "available" },
+  { providerInstanceId: "opencode", displayName: "OpenCode", driverKind: "opencode", constraints: ["Provider instance is disabled."], models: [], omittedModels: 0, available: false, availability: "unavailable" },
+] };
 function server(state: { snap?: unknown; bound?: unknown; list?: unknown; tasks?: unknown } = {}, over: (call: Call) => unknown | undefined = () => undefined) {
   const live = { snap: state.snap ?? snapshot(), bound: state.bound ?? null, list: state.list ?? projects, tasks: state.tasks ?? [] };
   fx.handle = (call) => {
@@ -57,9 +62,13 @@ function server(state: { snap?: unknown; bound?: unknown; list?: unknown; tasks?
     if (path === "/api/research-t3/projects") return { projects: live.list };
     if (path === "/api/bots/scout/research-binding" && method === "GET") return { binding: live.bound };
     if (path === "/api/bots/scout/research-tasks" && method === "GET") return { tasks: live.tasks };
+    if (path.startsWith("/api/research-t3/capabilities")) return capabilities;
+    if (/^\/api\/research-t3\/tasks\/rt_[0-9a-f]{16}\/switch$/u.test(path) && method === "POST") return { taskId: path.split("/")[4], ...body };
+    if (/^\/api\/research-t3\/tasks\/rt_[0-9a-f]{16}\/handoff$/u.test(path) && method === "GET") return { markdown: "# Handoff fixture" };
     if (path === "/api/bots/scout/research-binding" && method === "PUT") {
-      const prior = live.bound as { revision: number; runtimeMode?: string } | null;
-      live.bound = binding({ projectId: body!.projectId, runtimeMode: body!.runtimeMode ?? prior?.runtimeMode ?? "approval-required", workspacePath: "/Users/test/research/picked", revision: (prior?.revision ?? 0) + 1 });
+      const prior = live.bound as { revision: number; runtimeMode?: string; purpose?: string; modelPolicy?: unknown } | null;
+      live.bound = binding({ projectId: body!.projectId, runtimeMode: body!.runtimeMode ?? prior?.runtimeMode ?? "approval-required", purpose: body!.purpose === null ? undefined : body!.purpose as string | undefined,
+        modelPolicy: body!.modelPolicy === null ? undefined : body!.modelPolicy as never, workspacePath: "/Users/test/research/picked", revision: (prior?.revision ?? 0) + 1 });
       return { binding: live.bound };
     }
     if (path === "/api/bots/scout/research-binding" && method === "DELETE") {
@@ -218,6 +227,48 @@ describe("connection", () => {
   });
 });
 
+describe("capabilities and per-Bot model policy", () => {
+  it("shows available and disabled harnesses and the abbreviated catalog marker", async () => {
+    await render();
+    await settle();
+    expect(host.querySelector('[data-research-provider="codex"]')?.getAttribute("data-availability")).toBe("available");
+    expect(host.querySelector('[data-research-provider="opencode"]')?.getAttribute("data-availability")).toBe("unavailable");
+    expect(host.textContent).toContain("1 model(s) omitted");
+  });
+
+  it("saves a Bot-owned approved model order, defaults, auto-switch policy and Bot-switch permission", async () => {
+    server({ bound: binding() });
+    await render();
+    await settle();
+    const provider = host.querySelector<HTMLSelectElement>('select[aria-label="Provider instance"]')!;
+    await pickOption(provider, "codex", host);
+    const codexModel = host.querySelector<HTMLSelectElement>('select[aria-label="Model"]')!;
+    await pickOption(codexModel, "gpt-test", host);
+    await press("Add allowed model");
+    await pickOption(provider, "claudeAgent", host);
+    const claudeModel = host.querySelector<HTMLSelectElement>('select[aria-label="Model"]')!;
+    await pickOption(claudeModel, "claude-test", host);
+    await press("Add allowed model");
+    const checkboxes = [...host.querySelectorAll<HTMLInputElement>('[data-research-model-policy] input[type="checkbox"]')];
+    expect(checkboxes).toHaveLength(6);
+    await act(async () => { checkboxes[0]!.click(); checkboxes[1]!.click(); checkboxes[2]!.click(); });
+    const defaultSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Default model"]')!;
+    const chosen = [...defaultSelect.options].find((option) => option.textContent?.includes("claude-test"))!;
+    await pickOption(defaultSelect, chosen.value, host);
+    await press("Save binding");
+    const sentBody = sent("PUT", "/api/bots/scout/research-binding")[0]!.body!;
+    expect(sentBody.projectId).toBe("project-gamma-0003");
+    expect(sentBody.modelPolicy).toMatchObject({
+      defaultSelection: { instanceId: "claudeAgent", model: "claude-test", options: { effort: "medium" } },
+      allowedSelections: [
+        { instanceId: "codex", model: "gpt-test", options: { reasoningEffort: "medium" } },
+        { instanceId: "claudeAgent", model: "claude-test", options: { effort: "medium" } },
+      ],
+      allowBotSwitch: true, autoSwitch: true, switchConditions: ["rate-limited"],
+    });
+  });
+});
+
 describe("the project binding", () => {
   it("shows this bot's current binding with the project, folder and state", async () => {
     server({ bound: binding() });
@@ -241,7 +292,7 @@ describe("the project binding", () => {
     expect(button("Unbind")!.disabled).toBe(true);
     await act(async () => { radio("project-alpha-0001").click(); });
     await press("Save binding");
-    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 4, runtimeMode: "approval-required" });
+    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 4, runtimeMode: "approval-required", purpose: null, modelPolicy: null });
   });
 
   it("saves a chosen project with the revision it last read, then the next one with the new revision", async () => {
@@ -251,13 +302,13 @@ describe("the project binding", () => {
     expect(button("Save binding")!.disabled).toBe(true);
     await act(async () => { radio("project-alpha-0001").click(); });
     await press("Save binding");
-    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 0, runtimeMode: "approval-required" });
+    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-alpha-0001", expectedRevision: 0, runtimeMode: "approval-required", purpose: null, modelPolicy: null });
     expect(host.textContent).toContain("Binding saved.");
     expect(fact("folder")).toContain("/Users/test/research/picked");
     expect(button("Save binding")!.disabled).toBe(true);
     await act(async () => { radio("project-gamma-0003").click(); });
     await press("Save binding");
-    expect(sent("PUT", "/api/bots/scout/research-binding")[1]!.body).toEqual({ projectId: "project-gamma-0003", expectedRevision: 1, runtimeMode: "approval-required" });
+    expect(sent("PUT", "/api/bots/scout/research-binding")[1]!.body).toEqual({ projectId: "project-gamma-0003", expectedRevision: 1, runtimeMode: "approval-required", purpose: null, modelPolicy: null });
   });
 
   it("lets the owner set a supported per-Bot runtime mode without changing OAuth access", async () => {
@@ -267,7 +318,7 @@ describe("the project binding", () => {
     await pickOption(host.querySelector('select[aria-label="Thread permission mode for this bot"]')!, "auto-accept-edits", host);
     expect(button("Save binding")!.disabled).toBe(false);
     await press("Save binding");
-    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-gamma-0003", expectedRevision: 3, runtimeMode: "auto-accept-edits" });
+    expect(sent("PUT", "/api/bots/scout/research-binding")[0]!.body).toEqual({ projectId: "project-gamma-0003", expectedRevision: 3, runtimeMode: "auto-accept-edits", purpose: null, modelPolicy: null });
     expect(sent("PUT", "/api/research-t3")).toEqual([]);
   });
 
@@ -305,6 +356,32 @@ describe("the project binding", () => {
     await render();
     await settle();
     expect(host.textContent).toContain("No projects yet.");
+  });
+});
+
+describe("manual owner switching", () => {
+  it("shows a switch only for terminal tracked tasks and sends the selected strategy", async () => {
+    const selected = { instanceId: "claudeAgent", model: "claude-test", options: { effort: "medium" } };
+    const policy = { defaultSelection: selected, allowedSelections: [selected], priority: [`${selected.instanceId}/${selected.model}/${JSON.stringify(selected.options)}`], allowBotSwitch: false, autoSwitch: false, switchConditions: [] };
+    server({ bound: binding({ modelPolicy: policy }), tasks: [{ taskId: "rt_0123456789abcdef", title: "Finished task", projectId: "project-gamma-0003", status: "completed", modelSelection: selected, hasThread: true, retryable: false, trackingReleased: false }] });
+    await render();
+    await settle();
+    expect(host.querySelector("[data-research-task-switch]")).not.toBeNull();
+    await press("Apply model switch");
+    expect(sent("POST", "/api/research-t3/tasks/rt_0123456789abcdef/switch")[0]?.body).toEqual({ modelSelection: selected, strategy: "same-thread" });
+  });
+
+  it("requires handoff when the selected provider differs from the current provider", async () => {
+    const codex = { instanceId: "codex", model: "gpt-test", options: { reasoningEffort: "medium" } };
+    const claude = { instanceId: "claudeAgent", model: "claude-test", options: { effort: "medium" } };
+    const policy = { defaultSelection: claude, allowedSelections: [claude], priority: ["claudeAgent/claude-test/{\"effort\":\"medium\"}"], allowBotSwitch: false, autoSwitch: false, switchConditions: [] };
+    server({ bound: binding({ modelPolicy: policy }), tasks: [{ taskId: "rt_0123456789abcdef", title: "Finished task", projectId: "project-gamma-0003", status: "completed", providerInstanceId: "codex", modelSelection: codex, hasThread: true, retryable: false, trackingReleased: false }] });
+    await render();
+    await settle();
+    const selects = host.querySelectorAll<HTMLSelectElement>("[data-research-task-switch] select");
+    expect(selects).toHaveLength(2);
+    expect(selects[1]!.value).toBe("handoff");
+    expect((selects[1]!.querySelector('option[value="same-thread"]') as HTMLOptionElement | null)?.disabled).toBe(true);
   });
 });
 

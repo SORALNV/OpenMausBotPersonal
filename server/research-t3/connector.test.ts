@@ -169,9 +169,9 @@ describe("the connector", () => {
 
   it("sends the launch only with the fields the integration owns, the configured model and the granted access as its runtime mode", async () => {
     const f = await setup();
-    f.host.service.configure({ modelSelection: { instanceId: "codex", model: "gpt-x" } });
+    f.host.service.configure({ modelSelection: { instanceId: "codex", model: "gpt-test" } });
     await f.host.service.startTask("bot-a", { title: "t", instructions: "go" });
-    expect(f.fake.launches()[0]!.args.modelSelection).toEqual({ instanceId: "codex", model: "gpt-x" });
+    expect(f.fake.launches()[0]!.args.modelSelection).toEqual({ instanceId: "codex", model: "gpt-test" });
     expect(f.fake.launches()[0]!.args.runtimeMode).toBe("approval-required");
     for (const forbidden of ["environmentId", "workspaceStrategy", "scratch", "interactionMode", "attachments"]) expect(f.fake.launches()[0]!.args).not.toHaveProperty(forbidden);
   });

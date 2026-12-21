@@ -2,7 +2,7 @@ import { z } from "zod";
 import { readBounded } from "./bounded.ts";
 import { ResearchError, scrub } from "./errors.ts";
 import { T3McpClient, T3Error } from "./mcp-client.ts";
-import { clipText, runtimeModeSchema, T3_ID, validateBaseUrl, type OAuthAccessLevel, type ResearchTask, type TaskStatus, type ModelSelection, type T3RuntimeMode } from "./schemas.ts";
+import { capabilitiesSchema, clipText, modelSelectionSchema, runtimeModeSchema, T3_ID, validateBaseUrl, type CapabilitiesSnapshot, type OAuthAccessLevel, type ProviderCapabilities, type ResearchTask, type TaskStatus, type ModelSelection, type T3RuntimeMode } from "./schemas.ts";
 import type { ResearchT3Store } from "./store.ts";
 
 /** Everything T3 sends that is stored or shown is bounded here: identifiers must be plain, labels are clipped. */
@@ -16,15 +16,17 @@ const threadSchema = z.looseObject({
   threadId: t3Id, projectId: t3Id, title: label(200).default(""), status: label(60),
   waitingForInput: z.boolean().nullish(), pendingRequestCount: z.number().nullish(), updatedAt: z.string().optional(),
   createdBy: label(40).nullish(), creationSource: label(40).nullish(), runtimeMode: z.string().max(60).optional(),
+  providerInstanceId: z.string().max(120).optional(), model: z.string().max(200).optional(), branch: z.string().max(300).nullish(), worktreePath: z.string().max(4096).nullish(),
   latestRunId: t3Id.nullish(), activeRunId: t3Id.nullish(),
 });
 const threadListSchema = z.looseObject({ threads: z.array(threadSchema), nextCursor: cursor });
-const itemSchema = z.looseObject({ position: z.number(), type: label(60), status: label(40).optional(), createdBy: label(40).nullish(), text: z.string().nullish(), textTruncated: z.boolean().optional(), updatedAt: z.string().optional(), itemId: t3Id.optional(), messageId: t3Id.nullish(), runId: t3Id.nullish() });
+const itemSchema = z.looseObject({ position: z.number(), type: label(60), title: z.string().nullish(), status: label(40).optional(), createdBy: label(40).nullish(), text: z.string().nullish(), textTruncated: z.boolean().optional(), updatedAt: z.string().optional(), itemId: t3Id.optional(), messageId: t3Id.nullish(), runId: t3Id.nullish() });
 const runSchema = z.looseObject({ runId: t3Id.optional(), ordinal: z.number(), status: label(40) });
 const readSchema = z.looseObject({ thread: threadSchema, recentRuns: z.array(runSchema).optional(), items: z.array(itemSchema), nextPosition: z.number().nullish(), hasMore: z.boolean().optional() });
 const launchSchema = z.looseObject({ threadId: t3Id, projectId: t3Id, status: label(60).nullish(), runtimeMode: z.string().max(60).optional() });
 const sendSchema = z.looseObject({ threadId: t3Id.optional(), messageId: t3Id, runId: t3Id.nullish(), status: label(60), delivery: label(60).optional() });
 const interruptSchema = z.looseObject({ threadId: z.string(), status: label(60) });
+const configureSchema = z.looseObject({ threadId: t3Id.optional(), modelSelection: modelSelectionSchema.optional(), providerInstanceId: t3Id.optional(), model: t3Id.optional() });
 
 export interface T3Project { id: string; title: string; workspaceRoot: string; archived: boolean }
 export interface T3Thread {
@@ -36,8 +38,9 @@ export interface T3Thread {
   updatedAt?: string;
   createdBy?: string; creationSource?: string;
   runtimeMode?: string;
+  providerInstanceId?: string; model?: string; branch?: string; worktreePath?: string;
 }
-export interface T3Item { position: number; type: string; role: string; text: string; truncated: boolean; itemId?: string; messageId?: string; runId?: string }
+export interface T3Item { position: number; type: string; role: string; text: string; truncated: boolean; title?: string; itemId?: string; messageId?: string; runId?: string }
 export interface ConnectorDeps {
   store: ResearchT3Store;
   fetch?: typeof fetch;
@@ -174,6 +177,21 @@ export class ResearchConnector {
     return identity;
   }
 
+  /** The catalog may be abbreviated; callers honor omittedModels and search before declaring a model absent. */
+  async capabilities(search?: string): Promise<Omit<CapabilitiesSnapshot, "fetchedAt" | "complete">> {
+    const target = this.target();
+    const result = await this.tool("orchestrator_capabilities", { environmentId: target.environmentId, ...(search?.trim() ? { search: search.trim().slice(0, 120) } : {}) }, capabilitiesSchema);
+    const providers: ProviderCapabilities[] = result.providers.map((provider) => {
+      const constraints = provider.constraints.map((reason) => clipText(reason, 500)).filter(Boolean);
+      // A provider can be enabled even when T3 abbreviated every model out of
+      // this response. Availability and catalog completeness are separate.
+      const available = provider.canRunChildTask === true && constraints.length === 0;
+      const availability = available ? "available" : constraints.length || provider.canRunChildTask === false ? "unavailable" : "unknown";
+      return { ...provider, constraints, available, availability };
+    });
+    return { environmentId: target.environmentId, providers, ...(result.features ? { features: result.features } : {}), ...(search?.trim() ? { search: search.trim().slice(0, 120) } : {}) };
+  }
+
   /** `truncated` says the list ended at the page limit: a project missing from it is then not known to be gone. */
   async listProjects(): Promise<{ projects: T3Project[]; truncated: boolean }> {
     const out: T3Project[] = [];
@@ -206,7 +224,9 @@ export class ResearchConnector {
     return { threadId: raw.threadId, projectId: raw.projectId, title: raw.title, status: raw.status, waitingForInput: raw.waitingForInput === true, pendingRequestCount: raw.pendingRequestCount ?? 0,
       ...(runs === undefined ? {} : { lastRunStatus: newest?.status ?? null }),
       ...(raw.createdBy ? { createdBy: raw.createdBy } : {}), ...(raw.creationSource ? { creationSource: raw.creationSource } : {}),
-      ...(raw.runtimeMode ? { runtimeMode: raw.runtimeMode } : {}), ...(raw.latestRunId ? { latestRunId: raw.latestRunId } : {}),
+      ...(raw.runtimeMode ? { runtimeMode: raw.runtimeMode } : {}), ...(raw.providerInstanceId ? { providerInstanceId: raw.providerInstanceId } : {}),
+      ...(raw.model ? { model: raw.model } : {}), ...(raw.branch ? { branch: raw.branch } : {}), ...(raw.worktreePath ? { worktreePath: raw.worktreePath } : {}),
+      ...(raw.latestRunId ? { latestRunId: raw.latestRunId } : {}),
       ...(raw.activeRunId ? { activeRunId: raw.activeRunId } : {}), ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
       ...(newest?.runId ? { latestRunId: newest.runId } : {}) };
   }
@@ -231,7 +251,7 @@ export class ResearchConnector {
   async launch(task: ResearchTask, message: string, hooks: { runtimeMode: T3RuntimeMode; beforeSend?: () => void }): Promise<T3Thread> {
     const target = this.target();
     if (task.sessionEpoch !== target.credentials.epoch) throw new ResearchError("launch_outstanding", "The credential changed since this launch was sent, so it cannot be repeated safely.");
-    const modelSelection: ModelSelection | undefined = target.modelSelection;
+    const modelSelection: ModelSelection | undefined = task.modelSelection ?? target.modelSelection;
     const result = await this.tool("t3_thread_launch", {
       title: `${task.title} (${task.id})`, message, projectId: task.projectId, clientRequestId: task.clientRequestId,
       ...(modelSelection ? { modelSelection } : {}), generateTitle: false,
@@ -242,11 +262,11 @@ export class ResearchConnector {
   }
 
   /** The thread behind a ledger task, only if T3 reports it in the task's own project. */
-  async readThread(task: ResearchTask, opts: { after?: number; limit?: number } = {}): Promise<{ thread: T3Thread; items: T3Item[]; nextPosition: number | null; hasMore: boolean }> {
+  async readThread(task: ResearchTask, opts: { after?: number; limit?: number; view?: "messages" | "activity" } = {}): Promise<{ thread: T3Thread; items: T3Item[]; nextPosition: number | null; hasMore: boolean }> {
     if (!task.t3ThreadId) throw new ResearchError("task_not_found", "This task has no T3 thread yet.");
     let read: z.infer<typeof readSchema>;
     try {
-      read = await this.tool("t3_thread_read", { threadId: task.t3ThreadId, view: "messages", limit: opts.limit ?? 20, runLimit: 5, maxCharsPerItem: 4000, ...(opts.after === undefined ? {} : { afterPosition: opts.after }) }, readSchema);
+      read = await this.tool("t3_thread_read", { threadId: task.t3ThreadId, view: opts.view ?? "messages", limit: opts.limit ?? 20, runLimit: 5, maxCharsPerItem: 4000, ...(opts.after === undefined ? {} : { afterPosition: opts.after }) }, readSchema);
     } catch (error) {
       if (error instanceof ResearchError && error.t3Code === "thread_not_found") throw new ResearchError("task_not_found", "T3 no longer has this thread.");
       throw error;
@@ -254,6 +274,7 @@ export class ResearchConnector {
     if (read.thread.threadId !== task.t3ThreadId || read.thread.projectId !== task.projectId) throw new ResearchError("task_not_found", "T3 reports this thread outside the bound project, so it is refused.");
     const items = read.items.filter((item) => item.text).map((item): T3Item => ({
       position: item.position, type: item.type, role: item.createdBy ?? "system", text: item.text ?? "", truncated: item.textTruncated === true,
+      ...(item.title ? { title: item.title } : {}),
       ...(item.itemId ? { itemId: item.itemId } : {}), ...(item.messageId ? { messageId: item.messageId } : {}), ...(item.runId ? { runId: item.runId } : {}),
     })).sort((a, b) => a.position - b.position);
     return { thread: this.asThread(read.thread, read.recentRuns), items, nextPosition: read.nextPosition ?? null, hasMore: read.hasMore === true };
@@ -275,5 +296,24 @@ export class ResearchConnector {
     await this.readThread(task, { limit: 1 });
     const result = await this.tool("t3_thread_interrupt", { threadId: task.t3ThreadId, clientRequestId: `${task.clientRequestId}-stop` }, interruptSchema, { mutating: true });
     return { status: result.status };
+  }
+
+  /** T3 applies this to the next turn. Active runs are checked by the service before this method is called. */
+  async configureThread(task: ResearchTask, selection: ModelSelection, beforeSend?: () => void): Promise<T3Thread> {
+    if (!task.t3ThreadId) throw new ResearchError("task_not_found", "This task has no T3 Thread to configure.");
+    const target = this.target();
+    const current = await this.readThread(task, { limit: 1 });
+    if (current.thread.threadId !== task.t3ThreadId || current.thread.projectId !== task.projectId) throw new ResearchError("task_not_found", "T3 reports this Thread outside the bound project.");
+    const configured = await this.tool("t3_thread_configure", { environmentId: target.environmentId, threadId: task.t3ThreadId, modelSelection: selection }, configureSchema,
+      { mutating: true, ...(beforeSend ? { beforeSend } : {}) });
+    if (configured.threadId && configured.threadId !== task.t3ThreadId) throw new ResearchError("task_not_found", "T3 configured a different Thread.", { outcomeUnknown: true });
+    const verified = await this.readThread(task, { limit: 1 });
+    const actual = verified.thread;
+    const returned = configured.modelSelection;
+    const selectionMatches = returned
+      ? returned.instanceId === selection.instanceId && returned.model === selection.model
+      : actual.providerInstanceId === selection.instanceId && actual.model === selection.model;
+    if (!selectionMatches) throw new ResearchError("t3_error", "T3 did not confirm the requested provider and model.", { outcomeUnknown: true });
+    return actual;
   }
 }

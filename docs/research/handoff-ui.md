@@ -1,6 +1,6 @@
-# Research T3 Phase 2 — settings UI handoff
+# Research T3 Phase 3 — settings UI handoff
 
-Current implementation on `feat/research-t3-phase2`. This retains the Phase 1 settings surface and adds sync state and safe follow-up operation controls.
+Current implementation on `feat/research-t3-phase3`, based on `feat/research-t3-phase2`. This retains the Phase 1/2 settings surface and adds provider/model capability discovery, owner-managed switching policy, model switching and portable handoff controls.
 
 ## Location and access gates
 
@@ -26,7 +26,11 @@ Follow-up operations are listed beneath their task with their status and bounded
 - **Retry same message ID:** owner confirmation; available only when the same OAuth epoch and complete T3 history check permit it.
 - **Release follow-up tracking:** clears the OMB-retained message only; the UI says T3 may still have received it.
 
-No access-level control is offered to the model. The saved Bot runtime mode remains a person-managed setting. T3 0.1.16 has no dedicated resume API; the UI does not add one.
+No access-level or model-policy control is offered to the model. The saved Bot runtime mode, model default, allowed candidate list, priority, Bot-switch permission and automatic-selection conditions are owner-managed. Automatic selection is off by default. Provider capabilities are read from the pinned Research T3, with unavailable/unknown providers and omitted model counts shown distinctly. Selecting a model includes only the options T3 advertises for that model.
+
+For a terminal task with a T3 Thread and at least one approved candidate, the task card offers `same-thread` configuration or a new-Thread handoff. A provider change defaults to a handoff when the task's recorded provider differs from the selected candidate. The owner confirms a handoff; its source Thread remains untouched. The saved Markdown is shown in an expandable, wrapped panel; JSON remains available from the owner API. Running, waiting, unknown or unreconciled tasks do not show an actionable switch control. A confirmed failure category can preselect an approved fallback for the owner's review; it does not start the fallback on its own.
+
+Task cards retain provider/model, failure category and source/target handoff references. Connection or capability errors appear inline. At narrow widths the provider/model controls stack vertically; actions wrap. T3 0.1.16 has no dedicated resume API; the UI does not add one.
 
 ## Main-conversation notifications
 
@@ -40,4 +44,4 @@ Strings are in `src/locales/en.json` with the safety, sync and operation labels 
 
 ## UI test coverage
 
-`src/components/bot-settings/ResearchT3Section.dom.test.ts` exercises Personal/owner gating, connection facts and failures, OAuth setting saves, project binding/unbinding, per-Bot runtime mode change, owner task loading, task/operation reconcile-retry-release actions, and the rule that unknown work cannot be bypassed by reconnecting. The earlier Personal browser fixture is recorded in [phase1-final-validation.md](phase1-final-validation.md); the Phase 2 display check is recorded in [phase2-validation.md](phase2-validation.md).
+`src/components/bot-settings/ResearchT3Section.dom.test.ts` exercises Personal/owner gating, connection facts and failures, OAuth setting saves, capability display, model-policy editing, project binding/unbinding, per-Bot runtime mode change, owner task switching, task/operation reconcile-retry-release actions, and the rule that unknown work cannot be bypassed by reconnecting. The earlier Personal browser fixture is recorded in [phase1-final-validation.md](phase1-final-validation.md); Phase 2 and Phase 3 display results are recorded in [phase2-validation.md](phase2-validation.md) and [phase3-validation.md](phase3-validation.md).

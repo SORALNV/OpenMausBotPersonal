@@ -1,6 +1,6 @@
 # Research T3 server: operator runbook
 
-The Research T3 integration ([Phase 1 spec](phase1-spec.md), [Phase 2 contract](phase2-spec.md)) delegates real work to a **dedicated T3 Code server**, separate
+The Research T3 integration ([Phase 1 spec](phase1-spec.md), [Phase 2 contract](phase2-spec.md), [Phase 3 model/handoff contract](phase3-spec.md)) delegates real work to a **dedicated T3 Code server**, separate
 from the development T3 you use every day. This runbook covers running that server under launchd with
 `scripts/research-t3/cli.mjs`. It covers the server only; connecting OpenMausBot to it and binding a Bot to a Project
 is done in Bot settings.
@@ -146,6 +146,16 @@ Completion, failure, waiting-input, the first running state, a 30-minute stall, 
 The Bot may use `send_message` to add a queued instruction to an existing, confirmed Thread. Calls to the same task are serialized and an ambiguous operation blocks later writes until owner reconciliation, same-id retry or tracking release. Check the Bot's task panel before manually repeating an uncertain follow-up. Owner retry is only allowed when T3 returned complete history and the original OAuth epoch is still active. Releasing OMB tracking does not stop or remove a T3 message.
 
 Stop is sent only after a fresh status read confirms an accepted, running or waiting Thread; it uses T3's interrupt tool and checks status again. T3 0.1.16 exposes no dedicated resume tool. A later queued message is not presented as resuming the interrupted run. New task starts are serialized per Environment/Project and blocked while a same-Project task is active or unknown because per-Thread worktree isolation was not verified.
+
+## Harness/model selection and handoff
+
+In Bot settings, refresh the Research T3 capability catalog before changing a Bot's model policy. Disabled and unknown providers remain visible; a model is selectable only when T3 returns it (search if `omittedModels` is nonzero). Save exact model options, the per-Bot default, allowed candidates and priority. The default is used for new tasks; without a per-Bot policy, the connection fallback or T3 Project default remains available.
+
+Automatic switching is off by default. The owner may enable it only for listed candidates and selected conditions. Capability-confirmed unavailable defaults can select an already approved backup before a new launch. OpenMausBot never automatically replays accepted or `unknown` work. A runtime error after T3 accepted the Thread may reflect partial work; inspect the T3 Thread, then choose a candidate manually. A provider quota/balance not reported by T3 is shown as unknown, not estimated.
+
+Manual model switching is available on a task only after a fresh read confirms `completed`, `failed` or `stopped`, with no uncertain queued follow-up. `Configure this Thread` calls T3's `t3_thread_configure` for a model change within the confirmed current provider. A different or unconfirmed provider uses `handoff`, which creates a new Thread in the same pinned Project. It saves a structured JSON file and a Markdown view under OpenMausBot's private data folder `research-t3-handoffs`, sends the Markdown to the target Thread, and records source/target task lineage. The source Thread and T3 history are retained. The package reads T3's message and activity views, but activity is allowlisted because it also contains reasoning; command lines and error text are redacted, command outputs, file diff bodies and arbitrary tool I/O are omitted. Review the package for omissions: T3 does not provide a Git commit or attachments here, so unavailable fields remain explicit.
+
+If a task reports an explicit failure category and an approved alternative is configured, the UI may preselect that alternative; applying it is still a person action. Changing runtime mode does not raise OAuth or harness permissions. Approval-required remains the runtime default, and T3/provider checks remain authoritative.
 
 The current official outside-agents docs describe MCP event poll/stream/subscribe support for newer T3 servers. These settings do not enable it on 0.1.16; after upgrading, re-check `tools/list`, MCP capabilities and event schemas before considering an event adapter. Do not change the poll intervals by editing a project setting; they are bounded server policy.
 

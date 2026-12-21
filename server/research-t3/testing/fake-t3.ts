@@ -52,6 +52,7 @@ export interface FakeProject { id: string; title: string; workspaceRoot: string;
 export interface FakeThread {
   threadId: string; projectId: string; title: string; status: string; waitingForInput: boolean; pendingRequestCount: number;
   runtimeMode?: string;
+  modelSelection?: { instanceId: string; model: string; options?: Record<string, string | boolean> };
   /** Status of the thread's newest run; null when it has none. Follows `status` unless the thread is idle. */
   runStatus: string | null;
   latestRunId?: string;
@@ -62,7 +63,7 @@ export interface FakeCall { tool: string; args: Record<string, unknown>; tokenId
 export interface FakeT3Options {
   environmentId?: string; approverToken?: string; port?: number; projects?: FakeProject[];
   /** Status a launched thread starts in. Default "running": a long job. */
-  launchStatus?: string; serverVersion?: string;
+  launchStatus?: string; serverVersion?: string; capabilities?: Record<string, unknown>;
 }
 
 type Hook = {
@@ -88,6 +89,7 @@ export class FakeT3 {
   readonly requests: string[] = [];
   launchStatus: string;
   serverVersion: string;
+  capabilitiesData: Record<string, unknown>;
   private server: Server;
   private readonly clients = new Map<string, string[]>();
   private readonly codes = new Map<string, { clientId: string; challenge: string; redirect: string; resource: string; access: string }>();
@@ -103,6 +105,15 @@ export class FakeT3 {
     this.approverToken = options.approverToken ?? `approver.${randomBytes(24).toString("base64url")}`;
     this.launchStatus = options.launchStatus ?? "running";
     this.serverVersion = options.serverVersion ?? "0.1.16";
+    this.capabilitiesData = options.capabilities ?? { providers: [
+      { providerInstanceId: "codex", displayName: "Codex", driverKind: "codex", constraints: [], canRunChildTask: true, models: [
+        { id: "gpt-test", label: "GPT test", options: [{ id: "reasoningEffort", values: ["low", "medium", "high"], default: "medium" }] },
+      ], omittedModels: 0 },
+      { providerInstanceId: "claudeAgent", displayName: "Claude", driverKind: "claudeAgent", constraints: [], canRunChildTask: true, models: [
+        { id: "claude-test", label: "Claude test", options: [{ id: "effort", values: ["low", "medium", "high"], default: "medium" }] },
+      ], omittedModels: 0 },
+      { providerInstanceId: "opencode", displayName: "OpenCode", driverKind: "opencode", constraints: ["Provider instance is disabled."], canRunChildTask: false, models: [], omittedModels: 0 },
+    ], features: { threadManagement: true } };
     this.port = options.port;
     for (const project of options.projects ?? []) this.projects.set(project.id, { ...project });
     this.server = createServer((req, res) => { void this.handle(req, res); });
@@ -128,6 +139,10 @@ export class FakeT3 {
   addMessage(threadId: string, createdBy: string, body: string): void {
     const thread = this.threads.get(threadId)!;
     thread.items.push({ position: thread.items.length, type: "message", createdBy, text: body });
+  }
+  addActivity(threadId: string, type: string, body: string, title?: string): void {
+    const thread = this.threads.get(threadId)!;
+    thread.items.push({ position: thread.items.length, type, createdBy: "agent", text: body, ...(title ? { title } : {}) });
   }
   launches(): FakeCall[] { return this.calls.filter((call) => call.tool === "t3_thread_launch"); }
   /** Applies to the next `times` calls of `tool`: wait, answer an HTTP status, or drop the connection before or after acting. */
@@ -309,6 +324,28 @@ export class FakeT3 {
         if (active) thread.status = "interrupted";
         return { data: { threadId: thread.threadId, runId: active ? "run-1" : null, status: active ? "interrupt_requested" : "no_active_run" } };
       }
+      case "orchestrator_capabilities": {
+        const query = typeof args.search === "string" ? args.search.toLowerCase() : "";
+        const raw = this.capabilitiesData.providers as Array<Record<string, unknown>>;
+        const providers = raw.map((provider) => {
+          const allModels = (provider.models as Array<Record<string, unknown>> | undefined) ?? [];
+          const omitted = typeof provider.omittedModels === "number" ? provider.omittedModels : 0;
+          const catalog = query ? allModels.filter((model) => `${String(provider.providerInstanceId)} ${String(model.id)} ${String(model.label ?? "")}`.toLowerCase().includes(query)) : allModels.slice(0, Math.max(0, allModels.length - omitted));
+          return { ...provider, models: catalog };
+        });
+        return { data: { ...this.capabilitiesData, providers } };
+      }
+      case "t3_thread_configure": {
+        if (token.access === "read-only") return fail("capability_denied", "This credential is read-only.");
+        const thread = this.threads.get(String(args.threadId));
+        if (!thread) return fail("thread_not_found", `Thread ${String(args.threadId)} is no longer available.`);
+        const selection = args.modelSelection as FakeThread["modelSelection"] | undefined;
+        if (!selection?.instanceId || !selection.model) return fail("invalid_request", "A provider and model are required.");
+        const active = ["preparing", "queued", "starting", "running"].includes(thread.status);
+        if (active && thread.modelSelection?.instanceId !== selection.instanceId) return fail("conflict", "A running turn blocks a provider change.");
+        thread.modelSelection = selection;
+        return { data: { threadId: thread.threadId, modelSelection: selection } };
+      }
       default: return fail("invalid_request", `Tool ${tool} is not implemented by the fake.`);
     }
   }
@@ -317,6 +354,7 @@ export class FakeT3 {
     const threadId = `mcp:launch:${createHash("sha256").update(`${key}:${this.threads.size}`).digest("hex").slice(0, 32)}`;
     const thread: FakeThread = { threadId, projectId: String(args.projectId), title: String(args.title), status: this.launchStatus, waitingForInput: false, pendingRequestCount: 0,
       ...(typeof args.runtimeMode === "string" ? { runtimeMode: args.runtimeMode } : {}), runStatus: this.launchStatus === "idle" ? null : this.launchStatus, latestRunId: "run-1", clientKey: key,
+      modelSelection: (args.modelSelection as FakeThread["modelSelection"]) ?? { instanceId: "codex", model: "gpt-test" },
       items: typeof args.message === "string" ? [{ position: 0, type: "message", createdBy: "user", text: args.message }] : [], createdAt: new Date().toISOString() };
     this.threads.set(threadId, thread);
     return thread;
@@ -324,7 +362,9 @@ export class FakeT3 {
 
   private threadSummary(thread: FakeThread) {
     return { threadId: thread.threadId, projectId: thread.projectId, title: thread.title, link: null, createdBy: "agent", creationSource: "mcp", status: thread.status, latestRunId: thread.latestRunId ?? null,
-      waitingForInput: thread.waitingForInput, pendingRequestCount: thread.pendingRequestCount, updatedAt: thread.createdAt, ...(thread.runtimeMode ? { runtimeMode: thread.runtimeMode } : {}) };
+      waitingForInput: thread.waitingForInput, pendingRequestCount: thread.pendingRequestCount, updatedAt: thread.createdAt,
+      providerInstanceId: thread.modelSelection?.instanceId, model: thread.modelSelection?.model,
+      ...(thread.runtimeMode ? { runtimeMode: thread.runtimeMode } : {}) };
   }
 }
 

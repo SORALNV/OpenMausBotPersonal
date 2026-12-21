@@ -1,6 +1,6 @@
-# Research T3 Phase 2 — backend implementation handoff
+# Research T3 Phase 3 — backend implementation handoff
 
-Current implementation on `feat/research-t3-phase2`. Phase 1 behavior is in [`phase1-spec.md`](phase1-spec.md); Phase 2 synchronization and lifecycle rules are in [`phase2-spec.md`](phase2-spec.md). See [`operations.md`](operations.md) for the research server runbook.
+Current implementation on `feat/research-t3-phase3`, based on `feat/research-t3-phase2`. Phase 1 behavior is in [`phase1-spec.md`](phase1-spec.md); Phase 2 synchronization and lifecycle rules are in [`phase2-spec.md`](phase2-spec.md); Phase 3 provider/model and handoff rules are in [`phase3-spec.md`](phase3-spec.md), with test results in [`phase3-validation.md`](phase3-validation.md). See [`operations.md`](operations.md) for the research server runbook.
 
 ## Module map
 
@@ -8,23 +8,25 @@ Current implementation on `feat/research-t3-phase2`. Phase 1 behavior is in [`ph
 | --- | --- |
 | `server/research-t3/schemas.ts` | Strict persisted/API types, supported T3 modes, v1→v2 settings migration |
 | `server/research-t3/store.ts` | Private atomic settings, credentials and task ledger files |
-| `server/research-t3/connector.ts` | Official T3 MCP client, environment pin, project/thread reads, launch, queued send and interrupt |
+| `server/research-t3/connector.ts` | Official T3 MCP client, environment pin, project/thread reads, provider capabilities, configure, launch, queued send and interrupt |
+| `server/research-t3/model-policy.ts` | T3 capability validation, option allow-list, provider failure classification and owner policy defaults |
+| `server/research-t3/handoff.ts` | Bounded message plus allowlisted activity handoff JSON/Markdown, secret masking and private storage |
 | `server/research-t3/mcp-client.ts` | Streamable HTTP MCP session, bounded response and unknown-outcome classification |
 | `server/research-t3/oauth-setup.ts` | Scrubbed CLI approver session and OAuth PKCE exchange |
 | `server/research-t3/service.ts` | Bot binding, permission caps, serialized task operations, sync schedule, state mapping, notification dedupe and owner recovery |
 | `server/research-t3/host.ts` | Bot tool/conversation checks, bounded monitor timer and main-conversation message delivery |
-| `server/routes/research-t3.ts` | Admin-only settings, task and uncertain follow-up management routes |
+| `server/routes/research-t3.ts` | Admin-only settings, capability, task switching and uncertain follow-up management routes |
 | `server/drivers/agents-research-t3-tool.ts` | Bot-facing strict `research_t3` tool schema and prompt, including existing-Thread follow-ups |
-| `src/components/bot-settings/ResearchT3Section.tsx` | Owner UI for OAuth setup, per-Bot binding/runtime mode, sync state and uncertain operation management |
+| `src/components/bot-settings/ResearchT3Section.tsx` | Owner UI for OAuth setup, provider/model policy, per-Bot binding/runtime mode, sync state and task switching |
 | `scripts/research-t3/cli.mjs` | Dry-run-first, testable launchd service setup/status tooling |
 
 `ResearchT3Store` is the integration's persistence API. `ResearchT3Service` depends on `ResearchConnector`; tests inject fake T3 HTTP and fake CLI runners. Future event, provider and compute adapters should stay at those boundaries rather than putting provider or compute logic into `host.ts` or the UI. T3 0.1.16 has no MCP events API; see [`phase2-spec.md`](phase2-spec.md) before changing the monitor.
 
 ## Data model
 
-- Settings file v2: `connection.oauthAccess` (connector OAuth ceiling), `bindings[].runtimeMode` (one of T3 0.1.16's four `t3_thread_launch.runtimeMode` values), environment and Project IDs, normalized workspace path, enabled flag and revision.
+- Settings file v2: `connection.oauthAccess` (connector OAuth ceiling), `bindings[].runtimeMode` (one of T3 0.1.16's four `t3_thread_launch.runtimeMode` values), optional purpose and model policy, environment and Project IDs, normalized workspace path, enabled flag and revision. New policy fields are optional for backward readability.
 - Credentials file v2: access token, grant ceiling, issued/expiry times, base URL, environment id and a random `epoch`. Epoch protects the T3 per-OAuth-session `clientRequestId` namespace.
-- Task file v1: OpenMausBot task id, Bot/environment/Project IDs, T3 Thread ID when known, client request id, session epoch, title, state, runtime modes, timestamps, bounded error/note and a pending launch message only until T3 Thread adoption or owner tracking release. Optional Phase 2 fields add last/next sync time, connection state, evidence, state-change/run ids, notification keys, pending notification flags and at most 50 follow-up operation records. Existing task files remain readable because the Phase 2 fields are optional.
+- Task file v1: OpenMausBot task id, Bot/environment/Project IDs, T3 Thread ID when known, client request id, session epoch, title, state, runtime modes, timestamps, bounded error/note and a pending launch message only until T3 Thread adoption or owner tracking release. Phase 2 fields add sync state, evidence, run ids, notification keys, pending notification flags and follow-up operation records. Phase 3 fields add model/provider selection, a bounded result excerpt, failure category and handoff lineage. These fields are optional, so existing task files remain readable.
 
 Legacy settings v1 (`access`, no binding mode, credentials v1) are strictly transformed in memory to v2. The default runtime mode is `approval-required`. The first subsequent save writes v2. No migration alters conversations or existing Bot configuration.
 
@@ -35,6 +37,14 @@ Task mode fields have different meanings:
 - `t3RuntimeMode`: optional mode T3 reports back from the returned/listed Thread.
 
 The saved/current OAuth ceiling and the issued credential grant are separate. Both cap the launch. `read-only` denies `start_task` before writing a ledger row. Provider/harness and T3 server enforcement remain authoritative ceilings after this integration check.
+
+## Phase 3 model selection and handoff
+
+See [`phase3-spec.md`](phase3-spec.md) for the T3 0.1.16 schemas and switching contract. `orchestrator_capabilities` is called against the pinned Environment ID; a 60-second cache is keyed by Environment and search. `omittedModels` is retained and searched rather than treating an abbreviated model list as complete. Provider availability is independent of the returned model count.
+
+Owner-managed Bot policy stores a default model, exact allowed selections/options, priority, Bot-request permission, automatic-selection toggle and explicit failure conditions. All candidates are checked against T3's reported provider/model/options on save and again before use. No unreported balance is estimated; it remains unknown. Automatic selection is off by default and only applies when a pre-launch capability failure is positively classified and an owner-approved backup is confirmed. An accepted or uncertain task is never automatically retried. Runtime errors are reported for owner review; any later handoff is an explicit owner action.
+
+`t3_thread_configure` changes the selected model on an existing terminal Thread only when a fresh pinned Project/Thread read confirms the current provider and the target provider is the same. Running, waiting-input, unknown, unresolved follow-up and binding-change cases are refused. A different or unconfirmed provider requires explicit cross-provider handoff: after a terminal source and with no competing active/unknown work in the shared Project workspace, the service writes an owner-private redacted JSON and Markdown package from the user-visible message and activity views, launches one new Thread in that same pinned Project, and records both task ids plus the package id. Activity is filtered by a fixed allowlist because the T3 activity view also includes reasoning. Command lines and error messages are masked; command outputs, file diffs and arbitrary tool I/O are omitted. The original Thread stays intact; the captured-but-unverified `t3_thread_transfer` behavior is not used.
 
 ## Launch lifecycle
 
@@ -53,7 +63,7 @@ Owner `releaseTracking()` clears the payload, sets `trackingReleasedAt` and keep
 
 Interrupted `pending-launch` rows become `unknown` at service construction. No automatic launch replay follows.
 
-## Phase 2 task and notification lifecycle
+## Phase 2/3 task and notification lifecycle
 
 The installed 0.1.16 server advertises tools but not the MCP events extension. The host starts one 15-second scheduler; `syncTrackedTasks(4)` only reads due ledger tasks, with per-task intervals/backoff and no LLM calls. A Thread read or exact Project/title lookup is the source of state. Recovery only reconciles existing tasks.
 
@@ -73,20 +83,23 @@ All routes are `admin` scope only and return `Cache-Control: no-store`. Bodies u
 | `POST /api/research-t3/disconnect` | `{}`; unresolved launch blocks until reconcile or tracking release |
 | `POST /api/research-t3/check` | Identity and credential check; disables only projects T3 confirms missing |
 | `GET /api/research-t3/projects` | `{projects:[{id,title,archived,boundBotId}],truncated}` |
+| `GET /api/research-t3/capabilities?search=&refresh=1` | Cached/refreshed provider capabilities for the pinned Environment; omitted-model count and availability included |
 | `GET /api/bots/:botId/research-binding` | One Bot's binding or null |
-| `PUT /api/bots/:botId/research-binding` | `{projectId,expectedRevision?,runtimeMode?}`; mode is from the supported four-value enum |
+| `PUT /api/bots/:botId/research-binding` | `{projectId,expectedRevision?,runtimeMode?,purpose?,modelPolicy?}`; explicit null clears purpose/policy |
 | `DELETE /api/bots/:botId/research-binding` | Disable binding, keep record and tasks |
 | `GET /api/bots/:botId/research-tasks` | Up to 100 newest task summaries for that Bot; no instructions |
 | `GET /api/research-t3/tasks` | Up to 500 newest owner summaries |
 | `POST /api/research-t3/tasks/:id/reconcile` | Read-only exact-title T3 lookup |
 | `POST /api/research-t3/tasks/:id/retry` | Owner-confirmed same-id retry, only under the same OAuth epoch |
 | `POST /api/research-t3/tasks/:id/release-tracking` | Clear OMB retry payload, preserve `unknown`, report `t3Stopped:false` |
+| `POST /api/research-t3/tasks/:taskId/switch` | Owner-selected allowed selection plus `same-thread` or `handoff` strategy; only after a terminal, freshly read Thread |
+| `GET /api/research-t3/tasks/:taskId/handoff` | Owner-only redacted JSON and Markdown package, scoped to the current Bot binding |
 | `POST /api/research-t3/tasks/:taskId/operations/:operationId/reconcile` | Read the existing Thread; never sends |
 | `POST /api/research-t3/tasks/:taskId/operations/:operationId/retry` | Owner-confirmed same-id retry after complete-history reconciliation |
 | `POST /api/research-t3/tasks/:taskId/operations/:operationId/release-tracking` | Clear only OMB follow-up tracking; T3 may still have received it |
 | `POST /api/research-t3/tasks/prune` | Terminal-only pruning |
 
-The Bot tool is registered only if a binding is active and the conversation belongs to that Bot, is not a room, and was started by a person's turn. Call-time checks repeat those gates and the selected-tool capability. The model cannot supply project/environment/thread ids or runtime permissions. Actions are `project_status`, `list_tasks`, `start_task`, `send_message`, `get_task_status`, `read_task`, and `stop_task`.
+The Bot tool is registered only if a binding is active and the conversation belongs to that Bot, is not a room, and was started by a person's turn. Call-time checks repeat those gates and the selected-tool capability. The model cannot supply project/environment/thread ids, change policy or runtime permissions, or select outside the approved candidates. Actions are `project_status`, `list_tasks`, `start_task`, `send_message`, `switch_task_model`, `get_task_status`, `read_task`, and `stop_task`.
 
 ## Failure and security notes
 
