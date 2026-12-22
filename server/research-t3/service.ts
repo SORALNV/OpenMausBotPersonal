@@ -9,6 +9,7 @@ import { isResearchError, ResearchError } from "./errors.ts";
 import { buildHandoffPackage, createHandoffId, HandoffStore, renderHandoffMarkdown } from "./handoff.ts";
 import { capabilityProvider, failureKind, modelSelectionKey, policyDefaults, sameModelSelection, switchConditionFor, validatePolicy, validateSelection } from "./model-policy.ts";
 import { T3McpClient } from "./mcp-client.ts";
+import { ownerView } from "./owner-view.ts";
 import { defaultRunCli, issueApproverSession, runMcpOAuth, type RunCli } from "./oauth-setup.ts";
 import {
   DEFAULT_RESEARCH_BASE_URL, MAX_INSTRUCTIONS, MAX_TITLE, modelPolicyInputSchema, modelSelectionSchema, runtimeModeSchema, settingsInputSchema, validateBaseUrl,
@@ -382,24 +383,19 @@ export class ResearchT3Service {
   /** Owner view limited to one Bot; instructions, OAuth data and unredacted T3 history are never included. */
   listOwnerTasks(botId: string) {
     if (!this.deps.botExists(botId)) throw new ResearchError("invalid_request", "No such Bot.", { status: 404 });
-    let epoch: string | undefined;
-    try { epoch = this.deps.connector.currentEpoch(); } catch { /* read-only history controls remain visible */ }
-    return { tasks: this.store.allTasks().filter((task) => task.botId === botId).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map((task) => ({
-      taskId: task.id, ...(task.t3ThreadId ? { threadId: task.t3ThreadId } : {}), title: task.title, projectId: task.projectId, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
-      ...(task.modelSelection ? { modelSelection: task.modelSelection } : {}), ...(task.threadProviderInstanceId ? { providerInstanceId: task.threadProviderInstanceId } : {}), ...(task.threadModel ? { model: task.threadModel } : {}),
-      ...(task.failureKind ? { failureKind: task.failureKind } : {}), ...(task.handoffId ? { handoffId: task.handoffId } : {}),
-      ...(task.handoffFromTaskId ? { handoffFromTaskId: task.handoffFromTaskId } : {}), ...(task.handoffToTaskIds?.length ? { handoffToTaskIds: task.handoffToTaskIds } : {}),
-      ...(task.runtimeMode ? { runtimeMode: task.runtimeMode } : {}), ...(task.effectiveRuntimeMode ? { effectiveRuntimeMode: task.effectiveRuntimeMode } : {}), ...(task.t3RuntimeMode ? { t3RuntimeMode: task.t3RuntimeMode } : {}),
-      hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage && !task.trackingReleasedAt && task.effectiveRuntimeMode && epoch === task.sessionEpoch
-        && this.store.binding(task.botId)?.enabled && this.store.binding(task.botId)?.environmentId === task.environmentId && this.store.binding(task.botId)?.projectId === task.projectId),
-      ...(task.connectionState ? { connectionState: task.connectionState } : {}), ...(task.lastSyncAt ? { lastSyncAt: new Date(task.lastSyncAt).toISOString() } : {}), ...(task.syncEvidence ? { syncEvidence: task.syncEvidence } : {}),
-      operations: (task.operations ?? []).map((operation) => ({ operationId: operation.id, status: operation.status, retryable: operation.status === "unknown" && Boolean(operation.message) && !operation.trackingReleasedAt && epoch === operation.sessionEpoch
-        && this.store.binding(task.botId)?.enabled && this.store.binding(task.botId)?.environmentId === task.environmentId && this.store.binding(task.botId)?.projectId === task.projectId,
-        trackingReleased: Boolean(operation.trackingReleasedAt), ...(operation.runId ? { runId: operation.runId } : {}), ...(operation.t3MessageId ? { t3MessageId: operation.t3MessageId } : {}), ...(operation.error ? { error: operation.error } : {}),
-        createdAt: new Date(operation.createdAt).toISOString(), updatedAt: new Date(operation.updatedAt).toISOString() })),
-      trackingReleased: Boolean(task.trackingReleasedAt), ...(task.error ? { error: task.error } : {}),
-      createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString(),
-    })) };
+    const epoch = this.readableEpoch();
+    return { tasks: this.store.allTasks().filter((task) => task.botId === botId).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map((task) => ownerView(task, epoch, this.store.binding(botId))) };
+  }
+
+  /** One task in the owner's view, with the Bot the ledger says it belongs to. */
+  ownerTask(id: string) {
+    const task = this.store.task(id);
+    if (!task) throw new ResearchError("task_not_found", "No such research task.");
+    return { botId: task.botId, task: ownerView(task, this.readableEpoch(), this.store.binding(task.botId)) };
+  }
+
+  private readableEpoch(): string | undefined {
+    try { return this.deps.connector.currentEpoch(); } catch { return undefined; /* read-only history controls remain visible */ }
   }
 
   /** Releases OpenMausBot tracking only. The task stays unknown and T3 is never interrupted by this operation. */

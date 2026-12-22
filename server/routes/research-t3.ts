@@ -4,6 +4,7 @@ import { modelPolicyInputSchema, modelSelectionSchema, runtimeModeSchema } from 
 import type { ResearchT3Service } from "../research-t3/service.ts";
 import type { ComputeService } from "../research-t3/compute/service.ts";
 import { computeCreateInstanceSchema, computePolicySchema, computeResourceInputSchema } from "../research-t3/compute/schemas.ts";
+import { fromPairedDevice } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const connectBody = z.strictObject({ confirmEnvironmentChange: z.boolean().optional() });
@@ -11,6 +12,7 @@ const disconnectBody = z.strictObject({});
 const pruneBody = z.strictObject({ olderThanDays: z.number().int().min(0).max(3650).optional(), botId: z.string().min(1).max(160).optional() });
 const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expectedRevision: z.number().int().min(0).optional(), runtimeMode: runtimeModeSchema.optional(),
   purpose: z.string().max(2000).nullable().optional(), modelPolicy: modelPolicyInputSchema.nullable().optional() });
+const messageBody = z.strictObject({ message: z.string().min(1).max(4000) });
 const switchBody = z.strictObject({ modelSelection: modelSelectionSchema, strategy: z.enum(["same-thread", "handoff"]) });
 
 const binding = (value: ReturnType<ResearchT3Service["bindingFor"]>) => value && ({ botId: value.botId, projectId: value.projectId, workspacePath: value.workspacePath, enabled: value.enabled,
@@ -29,7 +31,8 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service; compu
     const computeAction = path.match(/^\/api\/research-compute\/experiments\/(exp_[0-9a-f]{16})\/(cancel|terminate-instance|verify-billing-stopped|untrack)$/u);
     const provisionReconcile = path.match(/^\/api\/research-compute\/provisions\/(cp_[0-9a-f]{16})\/reconcile$/u);
     if (path !== "/api/research-t3" && !path.startsWith("/api/research-t3/") && !path.startsWith("/api/research-compute/") && !bound && !botTasks && !botComputePolicy) return PASS;
-    if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Owner scope required", code: "owner_required" });
+    // Security: a paired phone holds admin scope on loopback, so the scope alone does not prove the owner is at this app.
+    if (fromPairedDevice(req, auth) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Owner scope required", code: "owner_required" });
     res.setHeader("Cache-Control", "no-store");
     const body = async <S extends z.ZodType>(schema: S): Promise<z.infer<S>> => {
       const parsed = schema.safeParse(method === "GET" || method === "DELETE" ? {} : (await readBody(req, 20_000)) ?? {});
@@ -123,6 +126,24 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service; compu
       }
       const handoff = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/handoff$/u);
       if (method === "GET" && handoff) return json(res, 200, service.readTaskHandoff(handoff[1]!));
+      const followUp = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/(message|stop)$/u);
+      if (method === "POST" && followUp) {
+        const [, taskId, action] = followUp;
+        if (action === "message") {
+          const { message } = await body(messageBody);
+          const operation = await service.sendMessage(service.ownerTask(taskId!).botId, taskId!, message);
+          return json(res, 200, { ...service.ownerTask(taskId!).task, operation });
+        }
+        await body(z.strictObject({}));
+        const { interrupt } = await service.stopTask(service.ownerTask(taskId!).botId, taskId!);
+        return json(res, 200, { ...service.ownerTask(taskId!).task, interrupt });
+      }
+      const readOutput = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/read$/u);
+      if (method === "GET" && readOutput) {
+        const after = new URL(req.url ?? path, "http://localhost").searchParams.get("after");
+        if (after !== null && !/^\d{1,15}$/u.test(after)) throw new ResearchError("invalid_request", "after must be a non-negative integer.");
+        return json(res, 200, await service.readTask(service.ownerTask(readOutput[1]!).botId, readOutput[1]!, after === null ? undefined : Number(after)));
+      }
       const operation = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/operations\/(op_[0-9a-f]{32})\/(reconcile|retry|release-tracking)$/u);
       if (method === "POST" && operation) {
         await body(z.strictObject({}));

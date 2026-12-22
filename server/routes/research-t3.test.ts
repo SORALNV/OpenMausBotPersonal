@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { json, readBody } from "../harness/http.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { researchFixture, type ResearchFixture } from "../research-t3/testing/harness.ts";
@@ -12,17 +12,17 @@ const open: ResearchFixture[] = [];
 const servers: Server[] = [];
 afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); } for (const f of open.splice(0)) await f.close(); });
 
-async function setup(scopes: readonly string[] = ["admin", "client"]) {
+async function setup(scopes: readonly string[] = ["admin", "client"], extraAuth: Record<string, unknown> = {}) {
   const f = await researchFixture(); open.push(f);
-  const auth = { kind: "loopback", scopes } as unknown as RequestAuth;
+  const auth = { kind: "loopback", scopes, ...extraAuth } as unknown as RequestAuth;
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     void f.host.route({ req, res, url, path: url.pathname, method: req.method ?? "GET", auth, json, readBody }).then((out) => { if (out === PASS) { res.writeHead(404); res.end("{}"); } });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)); servers.push(server);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const api = async (method: string, path: string, body?: unknown) => {
-    const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const api = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: response.status, body: await response.json() as any, text: "" };
   };
   return { f, api };
@@ -34,6 +34,7 @@ describe("the owner's research T3 routes", () => {
     for (const [method, path] of [["GET", "/api/research-t3"], ["PUT", "/api/research-t3"], ["POST", "/api/research-t3/connect"], ["POST", "/api/research-t3/disconnect"], ["GET", "/api/research-t3/projects"],
       ["POST", "/api/research-t3/check"], ["GET", "/api/research-t3/tasks"], ["POST", "/api/research-t3/tasks/prune"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/reconcile"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/retry"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/release-tracking"],
       ["POST", "/api/research-t3/tasks/rt_0000000000000000/operations/op_00000000000000000000000000000000/reconcile"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/operations/op_00000000000000000000000000000000/retry"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/operations/op_00000000000000000000000000000000/release-tracking"],
+      ["POST", "/api/research-t3/tasks/rt_0000000000000000/message"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/stop"], ["GET", "/api/research-t3/tasks/rt_0000000000000000/read"],
       ["GET", "/api/bots/bot-a/research-binding"], ["PUT", "/api/bots/bot-a/research-binding"], ["DELETE", "/api/bots/bot-a/research-binding"], ["GET", "/api/bots/bot-a/research-tasks"]] as const) {
       const result = await api(method, path, method === "GET" || method === "DELETE" ? undefined : {});
       expect(result.status, `${method} ${path}`).toBe(403);
@@ -185,5 +186,92 @@ describe("the owner's research T3 routes", () => {
     const listed = (await api("GET", "/api/bots/bot-a/research-tasks")).body;
     expect(listed.tasks[0]).toMatchObject({ taskId: started.taskId, threadId: expect.any(String) });
     expect(JSON.stringify(listed)).not.toContain("secret instructions");
+  });
+
+  async function startedTask() {
+    const context = await setup();
+    const { f, api } = context;
+    await api("PUT", "/api/research-t3", { baseUrl: f.fake.url, baseDir: f.baseDir });
+    await api("POST", "/api/research-t3/connect", {});
+    await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1" });
+    const started = await f.host.service.startTask("bot-a", { title: "Owner control", instructions: "secret instructions" });
+    const threadId = [...f.fake.threads.keys()][0]!;
+    return { ...context, threadId, path: `/api/research-t3/tasks/${started.taskId}`, taskId: String(started.taskId) };
+  }
+
+  it("sends the owner's follow-up to the ledger task's thread and returns the owner view", async () => {
+    const { f, api, path, taskId } = await startedTask();
+    const sent = await api("POST", `${path}/message`, { message: "Report the validation loss." });
+    expect(sent).toMatchObject({ status: 200, body: { taskId, operation: { status: "accepted", deduplicated: false } } });
+    expect(sent.body.operations).toHaveLength(1);
+    expect(f.fake.calls.filter((call) => call.tool === "t3_thread_send")).toHaveLength(1);
+    expect(JSON.stringify(sent.body)).not.toContain("secret instructions");
+    for (const bad of [{}, { message: "" }, { message: "x".repeat(4001) }, { message: "hi", botId: "bot-b" }]) {
+      expect(await api("POST", `${path}/message`, bad)).toMatchObject({ status: 400, body: { code: "invalid_request" } });
+    }
+    expect(await api("POST", `${path}/message`, { message: "   " })).toMatchObject({ status: 400, body: { code: "invalid_request" } });
+    expect(f.fake.calls.filter((call) => call.tool === "t3_thread_send")).toHaveLength(1);
+  });
+
+  it("stops only the thread, never compute jobs", async () => {
+    const { f, api, path, taskId } = await startedTask();
+    const cancel = vi.spyOn(f.host.compute, "ownerCancel"), terminate = vi.spyOn(f.host.compute, "ownerTerminate");
+    expect(await api("POST", `${path}/stop`, { botId: "bot-b" })).toMatchObject({ status: 400, body: { code: "invalid_request" } });
+    const stopped = await api("POST", `${path}/stop`, {});
+    expect(stopped).toMatchObject({ status: 200, body: { taskId, interrupt: "interrupt_requested" } });
+    expect(f.fake.calls.filter((call) => call.tool === "t3_thread_interrupt")).toHaveLength(1);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(terminate).not.toHaveBeenCalled();
+    expect(await api("POST", `${path}/stop`, {})).toMatchObject({ status: 409, body: { code: "conflict" } });
+  });
+
+  it("reads T3 output after a position without leaking credentials or local paths", async () => {
+    const { f, api, path, threadId } = await startedTask();
+    f.fake.addMessage(threadId, "agent", "first result");
+    f.fake.addMessage(threadId, "agent", "second result");
+    const read = await api("GET", `${path}/read`);
+    expect(read.status).toBe(200);
+    expect(read.body.items.map((item: { text: string }) => item.text)).toEqual(expect.arrayContaining(["first result", "second result"]));
+    const last = read.body.items.at(-1).position as number;
+    expect((await api("GET", `${path}/read?after=${last - 1}`)).body.items.map((item: { text: string }) => item.text)).toEqual(["second result"]);
+    for (const after of ["-1", "1.5", "x", ""]) expect(await api("GET", `${path}/read?after=${after}`)).toMatchObject({ status: 400, body: { code: "invalid_request" } });
+    const token = JSON.parse(readFileSync(join(f.directory, "research-t3-credentials.json"), "utf8")).credentials.accessToken as string;
+    const text = JSON.stringify(read.body);
+    for (const canary of [token, f.fake.approverToken, f.baseDir, f.directory, f.fake.environmentId]) expect(text).not.toContain(canary);
+  });
+
+  it("answers 404 for a task the ledger does not hold and passes the service's refusals through", async () => {
+    const { api, path } = await startedTask();
+    const missing = "/api/research-t3/tasks/rt_ffffffffffffffff";
+    for (const result of [await api("POST", `${missing}/message`, { message: "hi" }), await api("POST", `${missing}/stop`, {}), await api("GET", `${missing}/read`)]) {
+      expect(result).toMatchObject({ status: 404, body: { code: "task_not_found" } });
+    }
+    await api("DELETE", "/api/bots/bot-a/research-binding");
+    for (const result of [await api("POST", `${path}/message`, { message: "hi" }), await api("POST", `${path}/stop`, {}), await api("GET", `${path}/read`)]) {
+      expect(result.status).toBeGreaterThanOrEqual(400);
+      expect(result.body.code).toEqual(expect.any(String));
+      expect(result.body.code).not.toBe("t3_error");
+    }
+  });
+
+  const families = [["GET", "/api/research-t3"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/message"], ["POST", "/api/research-t3/tasks/rt_0000000000000000/stop"], ["GET", "/api/research-t3/tasks/rt_0000000000000000/read"],
+    ["GET", "/api/research-compute/experiments"], ["GET", "/api/bots/bot-a/research-binding"], ["GET", "/api/bots/bot-a/research-tasks"], ["GET", "/api/bots/bot-a/research-compute-policy"]] as const;
+
+  it("refuses a paired Companion device even with the admin scope", async () => {
+    const marked = await setup();
+    const signedIn = await setup(["admin", "client"], { companionDevice: "phone-1" });
+    for (const [method, path] of families) {
+      const body = method === "GET" ? undefined : {};
+      for (const result of [await marked.api(method, path, body, { "x-openmausbot-companion": "1" }), await signedIn.api(method, path, body)]) {
+        expect(result, `${method} ${path}`).toMatchObject({ status: 403, body: { code: "owner_required" } });
+      }
+    }
+  });
+
+  it("still admits the desktop owner on each family", async () => {
+    const { api } = await setup();
+    for (const [method, path] of families) {
+      expect((await api(method, path, method === "GET" ? undefined : { message: "hi" })).status, `${method} ${path}`).not.toBe(403);
+    }
   });
 });

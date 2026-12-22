@@ -18,6 +18,7 @@ Current implementation on `feat/research-t3-phase4`, based on `feat/research-t3-
 | `server/research-t3/compute/store.ts` | Owner-private resource, secret, provision and experiment persistence with unknown-state preservation |
 | `server/research-t3/compute/adapters.ts` | Capability-declared SSH, Vast.ai and RunPod adapters; Colab manual-only adapter |
 | `server/research-t3/compute/service.ts` | Preflight budget/TTL/idempotency enforcement, owner provisioning, separate lifecycle actions and bounded monitor reconciliation |
+| `server/research-t3/owner-view.ts` | The owner-facing summary of one ledger task |
 | `server/research-t3/host.ts` | Bot tool/conversation checks, bounded T3/compute monitor timer and main-conversation message delivery |
 | `server/routes/research-t3.ts` | Admin-only research, compute profile, policy, provision and experiment management routes |
 | `server/drivers/agents-research-t3-tool.ts` | Bot-facing strict `research_t3` tool schema including safe compute submit/status/log/cost/cancel actions |
@@ -79,7 +80,7 @@ Main-conversation notifications are sent by the standard Store message path afte
 
 ## API contract
 
-All routes are `admin` scope only and return `Cache-Control: no-store`. Bodies use strict Zod schemas; unknown fields fail. No route includes OAuth tokens.
+All routes are `admin` scope only, refuse a paired Companion device with 403 `owner_required` (`fromPairedDevice`), and return `Cache-Control: no-store`. This covers `/api/research-t3*`, `/api/research-compute/*` and `/api/bots/:botId/research-*`. Bodies use strict Zod schemas; unknown fields fail. No route includes OAuth tokens.
 
 | Method/path | Contract |
 | --- | --- |
@@ -99,6 +100,9 @@ All routes are `admin` scope only and return `Cache-Control: no-store`. Bodies u
 | `POST /api/research-t3/tasks/:id/retry` | Owner-confirmed same-id retry, only under the same OAuth epoch |
 | `POST /api/research-t3/tasks/:id/release-tracking` | Clear OMB retry payload, preserve `unknown`, report `t3Stopped:false` |
 | `POST /api/research-t3/tasks/:taskId/switch` | Owner-selected allowed selection plus `same-thread` or `handoff` strategy; only after a terminal, freshly read Thread |
+| `POST /api/research-t3/tasks/:taskId/message` | `{message}` (1–4000 chars) queued on the task's Thread; the Bot comes from the ledger. Returns that task's owner summary plus `operation` (the follow-up result) |
+| `POST /api/research-t3/tasks/:taskId/stop` | `{}`; interrupts the Thread only, never compute jobs. Returns the owner summary plus `interrupt` |
+| `GET /api/research-t3/tasks/:taskId/read?after=` | Task view plus up to 20 message items after the position, 4000 chars each and 24000 in total; `nextPosition`, `hasMore` |
 | `GET /api/research-t3/tasks/:taskId/handoff` | Owner-only redacted JSON and Markdown package, scoped to the current Bot binding |
 | `POST /api/research-t3/tasks/:taskId/operations/:operationId/reconcile` | Read the existing Thread; never sends |
 | `POST /api/research-t3/tasks/:taskId/operations/:operationId/retry` | Owner-confirmed same-id retry after complete-history reconciliation |
@@ -108,6 +112,8 @@ All routes are `admin` scope only and return `Cache-Control: no-store`. Bodies u
 The Bot tool is registered only if a binding is active and the conversation belongs to that Bot, is not a room, and was started by a person's turn. Call-time checks repeat those gates and the selected-tool capability. The model cannot supply project/environment/thread ids, change policy or runtime permissions, or select outside the approved candidates. Actions are `project_status`, `list_tasks`, `start_task`, `send_message`, `switch_task_model`, `get_task_status`, `read_task`, and `stop_task`.
 
 ## Failure and security notes
+
+- Not covered by the owner follow-up routes: item text from `read` is T3's own output and is not secret-masked; `read` returns the messages view only, not activity; answering a T3 approval or question still happens in the Research T3 UI; an admin session that is not a Companion device (a paired owner browser or Cloud session) is still accepted.
 
 - T3 `t3_thread_list` is scoped by explicit `projectId`; client code drops any thread whose reported `projectId` differs.
 - The pinned environment id is checked after MCP initialization, including reconnect after a T3 restart. There is no fallback host.
