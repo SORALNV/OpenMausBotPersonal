@@ -84,7 +84,8 @@ export function StopRun({ task, onChanged }: { task: TaskRow; onChanged: () => P
   );
 }
 
-interface RawItem { position: number; type: string; role: string; text: string; truncated: boolean }
+/** The owner read route returns `from` (the T3 speaker) and no item type. */
+interface RawItem { position: number; from: string; text: string; truncated?: boolean }
 interface Page { items: RawItem[]; nextPosition: number | null; hasMore: boolean }
 
 export function RawOutput({ task }: { task: TaskRow }) {
@@ -97,7 +98,7 @@ export function RawOutput({ task }: { task: TaskRow }) {
     setBusy(true); setError(null);
     try {
       const answer = await api<Page>(`/api/research-t3/tasks/${task.taskId}/read${after === null ? "" : `?after=${after}`}`, { timeoutMs: 60_000 });
-      const items = (answer.items ?? []).map(({ position, type, role, text, truncated }) => ({ position, type, role, text, truncated }));
+      const items = (answer.items ?? []).map(({ position, from, text, truncated }) => ({ position, from, text, truncated }));
       setPage((current) => ({ items: after === null ? items : [...current?.items ?? [], ...items], nextPosition: answer.nextPosition ?? null, hasMore: answer.hasMore === true }));
     } catch (cause) { setError(failure(cause)); }
     finally { setBusy(false); }
@@ -111,7 +112,7 @@ export function RawOutput({ task }: { task: TaskRow }) {
       {page && (page.items.length === 0 ? <Note>{t("researchT3.manage.raw.empty")}</Note> : <div className="flex max-h-96 min-w-0 flex-col gap-2 overflow-auto" tabIndex={0}>
         {page.items.map((item, index) => (
           <div key={index} className="min-w-0" data-research-raw-item={item.position}>
-            <p className="break-words text-[12px] text-ink-tertiary">{item.position} · {item.role} · {item.type}{item.truncated && <span className="text-warning" data-research-truncated> · {t("researchT3.manage.raw.truncated")}</span>}</p>
+            <p className="break-words text-[12px] text-ink-tertiary">{item.position} · {item.from}{item.truncated && <span className="text-warning" data-research-truncated> · {t("researchT3.manage.raw.truncated")}</span>}</p>
             <pre dir="auto" className="whitespace-pre-wrap break-words text-[12px] leading-relaxed text-ink">{item.text}</pre>
           </div>
         ))}

@@ -403,7 +403,7 @@ describe("owner task controls", () => {
 
   const RAW = "CANARY-raw-line-1\n  <img src=x onerror=alert(1)> **kept**";
   const page = (position: number, text: string, more: boolean) => ({ thread: { token: TOKEN, worktreePath: SSHKEY }, nextPosition: position, hasMore: more,
-    items: [{ position, type: "assistant_message", role: "assistant", text, truncated: more, secret: APIKEY }] });
+    items: [{ position, from: "assistant", text, truncated: more, secret: APIKEY }] });
   const reads = () => fx.calls.filter((call) => call.path.includes("/read")).map((call) => call.path);
 
   it("loads raw output only on demand, pages it, and renders it as text apart from the handoff", async () => {
