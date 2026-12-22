@@ -143,10 +143,16 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   const home = deps.home ?? homedir();
   const backups: BackupDeps = { directory: deps.directory, home, research: store, compute: computeStore, botExists: (botId) => Boolean(deps.store.bot(botId)), now };
 
+  // A disabled binding keeps its record (after unbind or a deleted Bot) but grants nothing: no workspace, not bound.
+  const enabledBinding = (botId: string) => {
+    const binding = service.bindingFor(botId);
+    return binding?.enabled === true ? binding : null;
+  };
+
   return {
     service,
     compute,
-    boundToResearch: (botId) => service.bindingFor(botId)?.enabled === true,
+    boundToResearch: (botId) => enabledBinding(botId) !== null,
     route: composeRoutes(createResearchT3Routes({ service, compute, recovery: {
       researchStatus: () => store.status(),
       computeStatus: () => computeStore.status(),
@@ -155,7 +161,7 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
       createBackup: () => writeBackup(backups),
       restore: (name, opts) => restoreBundle(backups, name, opts),
     } }), createResearchRecordsRoutes({
-      workspaceFor: (botId) => service.bindingFor(botId)?.workspacePath ?? null,
+      workspaceFor: (botId) => enabledBinding(botId)?.workspacePath ?? null,
       experiment: (experimentId) => computeStore.allExperiments().find((item) => item.id === experimentId) ?? null,
     })),
     tick,

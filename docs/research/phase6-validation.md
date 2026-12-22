@@ -20,7 +20,8 @@ Base: `de90cfb8e0` (Phase 5 validation, branch `feat/research-t3-phase5`, clean 
 | `5d280d30a2` | Quoted-secret regression tests; refuse a half-written private key in the records reader |
 | `db12962d20` | Owner records routes, Bot-facing masking, stage-check markers |
 | `9bd1a45d88` | Phase 6 spec, validation, runbook, handoff updates |
-| (next commit after `9bd1a45d88`) | Cleanup before merge: one redaction module, companion guard for bound bots, compute log tail fix (section below) |
+| `c7d9f88495` | Cleanup before merge: one redaction module, companion guard for bound bots, compute log tail fix (section below) |
+| (this commit, after `c7d9f88495`) | Records routes follow the enabled binding only (regression tests in `records-binding.test.ts`) |
 
 Phase 6 sub-branches and their worktrees were removed after their merges were verified (`git branch --merged`).
 
@@ -153,6 +154,8 @@ development T3 contact.
 - **Compute log bug fixed.** `redactOutput` went through `scrub`, which cut its result to 600 characters, so an owner or
   a Bot read only the first 600 characters of a log. The cut is removed; the last 64 KiB is kept as before. A regression
   test checks that the end of a long log comes back, redacted.
+- **Records follow the enabled binding.** After an unbind or a deleted Bot, the owner's records routes (index, init,
+  read, manifest) answer 404 and write nothing into the project. The workspace lookup used to accept a disabled binding.
 - **Companion guard for bound bots.** A paired phone asking to delete a bot that Research T3 is bound to gets 409 with
   `code: "research_bound"` on three paths: `DELETE /api/bots/:id`, approving a team-setup deletion, and undoing a team
   setup that created the bot. The Mac's owner is not affected. "Bound" means an enabled binding: `unbind` keeps the
@@ -164,6 +167,8 @@ Results (targeted; the full suite was not run):
 | --- | --- |
 | Research T3 directory, research routes, bot-delete, undo, bot-messages, setup-request, sharing, redaction and ratchet tests | 28 files, 358 passed |
 | New tests | redaction profile (hyphenated key, publishable prefix, held secret, unterminated key, Bot marker kept); guard helper; guard in the bot-delete route (phone refused, header-only phone refused, unbound phone allowed, Mac owner allowed, non-admin session refused first); guard reads `enabled` after unbind; undo route passes the companion flag; compute log tail |
+| Records-binding commit: Research T3 directory, research routes, bot-lifecycle, undo, redaction, bot-messages, setup-request, sharing, request-auth, move-freeze, phones, team-phone, `scripts/research-t3` and ratchet | 35 files, 557 passed |
+| `records-binding.test.ts` | 4 passed. With the old lookup restored, 3 of them fail |
 | typecheck, check:layers, i18n:check | exit 0 |
 | `pnpm lint` (whole repository) | exit 0 |
 | `build:server` | exit 0 |
@@ -183,10 +188,10 @@ Results (targeted; the full suite was not run):
 5. A paired phone is refused for a bound Bot on the three paths above. The Mac's owner can still delete a bound Bot, which
    disables its binding. The check uses the same `fromPairedDevice` helper as the rest of the server, so a local process
    that sets the companion header can pass it. It is a mistake guard, not a security boundary.
-6. Owner records routes resolve the workspace with `bindingFor`, which also returns a disabled binding. After an unbind,
-   the owner can still init and read that workspace through the records routes. They are owner-only, but this does not
-   match the handoff routes. Changing it to the `enabled` check is a one-line change with a test; it was not made in this
-   cleanup, which was limited to two points.
+6. Fixed in the records-binding commit. Owner records routes resolved the workspace with `bindingFor`, which also returns
+   a disabled binding, so after an unbind or a deleted Bot the owner could still init and read that workspace. Both
+   the workspace lookup and `boundToResearch` now use the enabled binding only (`enabledBinding` in `host.ts`). Four
+   tests cover it, and the regression fails when the old lookup is restored.
 6. The launchd path is unproven on this machine (see "Not verified" above). Its `Umask`, log location and load behavior
    are assumptions until the production smoke test.
 7. The staged build is signed with a local certificate. A distribution signature and notarization were not considered.
