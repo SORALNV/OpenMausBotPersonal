@@ -7,7 +7,7 @@ import type { LocaleKey } from "@/locales";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { inputCls } from "../bot-settings/field";
 import type { TaskRow } from "./model";
-import { buttonCls, Heading, Note, Notice } from "./parts";
+import { buttonCls, dangerCls, Heading, Note, Notice } from "./parts";
 
 const failure = (error: unknown) => error instanceof Error && error.message ? error.message : t("researchT3.error.generic");
 const post = <T,>(taskId: string, action: "message" | "stop", body: Record<string, unknown>) =>
@@ -47,8 +47,9 @@ export function FollowUp({ task, onChanged }: { task: TaskRow; onChanged: () => 
   return (
     <form className="flex min-w-0 flex-col gap-2" data-research-follow-up onSubmit={(event) => { event.preventDefault(); if (!busy && draft.trim()) void send(); }}>
       <label htmlFor={id} className="text-[12px] text-ink-secondary">{t("researchT3.manage.followUp.label")}</label>
-      <textarea id={id} dir="auto" className={`${inputCls} min-h-20 w-full min-w-0 resize-y`} maxLength={4000} value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)} />
-      <div><button type="submit" className={buttonCls} disabled={busy || !draft.trim()}>{busy && <Loader2 size={13} className="animate-spin" />}{t("researchT3.manage.followUp.send")}</button></div>
+      <textarea id={id} dir="auto" className={`${inputCls} min-h-20 w-full min-w-0 resize-y`} maxLength={4000} value={draft} disabled={busy} aria-describedby={draft.trim() ? undefined : `${id}-empty`} onChange={(event) => setDraft(event.target.value)} />
+      <div><button type="submit" className={`${buttonCls} disabled:opacity-70`} aria-describedby={draft.trim() ? undefined : `${id}-empty`} disabled={busy || !draft.trim()}>{busy && <Loader2 size={13} className="animate-spin" />}{t("researchT3.manage.followUp.send")}</button></div>
+      {!draft.trim() && <p id={`${id}-empty`} className="text-[12px] text-ink-secondary">{t("researchT3.manage.followUp.empty")}</p>}
       {note.error && <Notice tone="error">{note.error}</Notice>}
       {note.warning && <Note tone="warning">{note.warning}</Note>}
       {note.status && <Notice tone="status">{note.status}</Notice>}
@@ -75,7 +76,7 @@ export function StopRun({ task, onChanged }: { task: TaskRow; onChanged: () => P
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      {stoppable && <div><button type="button" className={`${buttonCls} text-danger`} data-research-stop disabled={busy} onClick={() => setAsked(true)}>{t("researchT3.manage.stop.button")}</button></div>}
+      {stoppable && <div><button type="button" className={`${buttonCls} ${dangerCls}`} data-research-stop disabled={busy} onClick={() => setAsked(true)}>{t("researchT3.manage.stop.button")}</button></div>}
       {note.error && <Notice tone="error">{note.error}</Notice>}
       {note.status && <Notice tone="status">{note.status}</Notice>}
       <ConfirmDialog open={asked} pending={busy} title={t("researchT3.manage.stop.title")} body={t("researchT3.manage.stop.body", { name: task.title })}
@@ -109,7 +110,7 @@ export function RawOutput({ task }: { task: TaskRow }) {
     <section className="flex min-w-0 flex-col gap-2 border-t border-hairline/40 pt-2" data-research-raw>
       <Heading>{t("researchT3.manage.raw.title")}</Heading>
       <Note>{t("researchT3.manage.raw.note")}</Note>
-      {page && (page.items.length === 0 ? <Note>{t("researchT3.manage.raw.empty")}</Note> : <div className="flex max-h-96 min-w-0 flex-col gap-2 overflow-auto" tabIndex={0}>
+      {page && (page.items.length === 0 ? <Note>{t("researchT3.manage.raw.empty")}</Note> : <div className="flex min-w-0 flex-col gap-2">
         {page.items.map((item, index) => (
           <div key={index} className="min-w-0" data-research-raw-item={item.position}>
             <p className="break-words text-[12px] text-ink-tertiary">{item.position} · {item.from}{item.truncated && <span className="text-warning" data-research-truncated> · {t("researchT3.manage.raw.truncated")}</span>}</p>

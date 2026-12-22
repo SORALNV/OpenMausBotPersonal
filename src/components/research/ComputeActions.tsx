@@ -5,7 +5,7 @@ import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { buttonCls, Notice } from "./parts";
+import { buttonCls, dangerCls, Notice } from "./parts";
 
 export type ComputeAction = "cancel" | "terminate" | "verify" | "untrack";
 
@@ -46,7 +46,7 @@ export function ComputeActions({ target, id, name, actions, onChanged }: {
       <div className="flex min-w-0 flex-wrap gap-2 pt-1">
         {actions.map((action) => (
           <button key={action} type="button" data-research-action={action} disabled={busy}
-            className={`${buttonCls}${action === "untrack" ? " ui-button-ghost ms-auto" : ""}${action === "terminate" ? " text-danger" : ""}`}
+            className={`${buttonCls}${action === "untrack" ? " ui-button-ghost ms-auto" : ""}${action === "terminate" ? ` ${dangerCls}` : ""}`}
             onClick={() => setAsked(action)}>
             {busy && asked === action && <Loader2 size={13} className="animate-spin" />}{t(COPY[action].label)}
           </button>

@@ -2,6 +2,10 @@ import { useId, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
 
 export const buttonCls = "ui-button ui-button-sm";
+// Destructive text clears 4.5:1 on the card, not on a button's wash; Settings' unlayered fill needs the `!`.
+export const dangerCls = "!border-danger/40 !bg-transparent text-danger hover:underline";
+// Fields drop the outline globally, so the ring is a shadow.
+export const fieldFocusCls = "[&_:is(textarea,input:not([type=checkbox],[type=radio]),[data-select-trigger]):focus-visible]:ring-2 [&_:is(textarea,input:not([type=checkbox],[type=radio]),[data-select-trigger]):focus-visible]:ring-focus";
 
 export function Heading({ children }: { children: ReactNode }) {
   return <h3 className="text-[13px] font-medium text-ink">{children}</h3>;
@@ -9,9 +13,9 @@ export function Heading({ children }: { children: ReactNode }) {
 
 export function Fact({ label, value, ...rest }: { label: string; value: ReactNode; "data-research-fact"?: string }) {
   return (
-    <div className="flex min-w-0 items-baseline justify-between gap-3 text-[13px]" {...rest}>
-      <span className="shrink-0 text-ink-secondary">{label}</span>
-      <span className="min-w-0 truncate text-right text-ink">{value}</span>
+    <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 text-[13px]" {...rest}>
+      <span className="min-w-0 max-w-full break-words text-ink-secondary">{label}</span>
+      <span className="ms-auto min-w-0 max-w-full break-words text-end text-ink" title={typeof value === "string" ? value : undefined}>{value}</span>
     </div>
   );
 }

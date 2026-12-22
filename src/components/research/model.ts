@@ -113,7 +113,7 @@ export function anomalies(item: Experiment): Array<"marker" | "stalled" | "conne
   return found;
 }
 
-export interface CostSummary { jobs: number; estimated: number | null; measured: number | null; measuredJobs: number; unsettledJobs: number; reserved: number | null }
+export interface CostSummary { jobs: number; estimated: number | null; measured: number | null; measuredJobs: number; estimatedJobs: number; unestimatedJobs: number; unsettledJobs: number; reserved: number | null }
 
 const total = (values: number[]): number | null => values.length ? values.reduce((sum, value) => sum + value, 0) : null;
 
@@ -121,12 +121,15 @@ export function costSummary(experiments: Experiment[], provisions: Provision[], 
   const after = periodDays === undefined ? 0 : now - periodDays * 86_400_000;
   const jobs = experiments.filter((item) => item.createdAt >= after);
   const measured = jobs.flatMap((item) => typeof item.actualCostUsd === "number" ? [item.actualCostUsd] : []);
+  const estimated = jobs.flatMap((item) => typeof item.estimatedCostUsd === "number" ? [item.estimatedCostUsd] : []);
   return {
     jobs: jobs.length,
-    estimated: total(jobs.flatMap((item) => typeof item.estimatedCostUsd === "number" ? [item.estimatedCostUsd] : [])),
+    estimated: total(estimated),
+    estimatedJobs: estimated.length,
     measured: total(measured),
     measuredJobs: measured.length,
     unsettledJobs: jobs.length - measured.length,
+    unestimatedJobs: jobs.filter((item) => typeof item.actualCostUsd !== "number" && typeof item.estimatedCostUsd !== "number").length,
     reserved: total(provisions.filter((item) => item.createdAt >= after && ["submitting", "unknown", "created"].includes(item.status)).map((item) => item.estimatedMaxCostUsd)),
   };
 }

@@ -234,11 +234,19 @@ describe("cost", () => {
     await render();
     const cost = q("[data-research-cost]");
     expect(fact(cost, "limit")).toContain("$100.00 per 30 days");
-    expect(fact(cost, "estimated")).toContain("$6.50");
+    expect(fact(cost, "estimated")).toContain("$6.50 (jobs with an estimate: 2 of 2)");
     expect(fact(cost, "measured")).toContain("$1.25 (1 of 2 jobs)");
-    expect(fact(cost, "unknown-cost")).toContain("1");
+    expect(fact(cost, "unknown-cost")).toContain("No estimate: 0 jobs. Estimate but no settled cost: 1 jobs");
     expect(cost.textContent).toContain("can arrive late");
     expect(cost.textContent).toContain("RunPod volume");
+  });
+
+  it("says which jobs the estimate covers and why a cost is unknown", async () => {
+    server({ experiments: [experiment({ estimatedCostUsd: 1.25 }), experiment({ id: "exp_0000000000000002", estimatedCostUsd: null })] });
+    await render();
+    const cost = q("[data-research-cost]");
+    expect(fact(cost, "estimated")).toContain("$1.25 (jobs with an estimate: 1 of 2)");
+    expect(fact(cost, "unknown-cost")).toContain("No estimate: 1 jobs. Estimate but no settled cost: 1 jobs");
   });
 
   it("invents no amount when nothing is recorded", async () => {
@@ -306,8 +314,53 @@ describe("narrow windows", () => {
     expect(view.className).toContain("min-w-0");
     for (const section of view.querySelectorAll(":scope > section")) expect(section.className).toContain("min-w-0");
     expect(view.innerHTML).not.toMatch(/(^|[\s"])(min-)?w-\[\d/);
-    expect(view.querySelector("[data-research-chart] svg")!.getAttribute("class")).toContain("w-full");
+    const chart = view.querySelector("[data-research-chart] svg")!.getAttribute("class");
+    expect(chart).toContain("w-full");
+    expect(chart).toContain("max-w-[300px]");
     expect(view.querySelector(`[title="${"a".repeat(200)}"]`)!.className).toContain("truncate");
+  });
+});
+
+describe("side-panel legibility", () => {
+  const long = "thread-" + "abcdef".repeat(12);
+
+  it("wraps values instead of cutting them, and keeps lineage ids whole", async () => {
+    server({ tasks: [task({ threadId: long, handoffToTaskIds: ["rt_0000000000000002"] }), task({ taskId: "rt_0000000000000002", threadId: "thread-second-0002", handoffFromTaskId: "rt_0000000000000001" })],
+      experiments: [experiment({ remoteJobId: long })] });
+    await render();
+    await openDetails(host);
+    for (const row of host.querySelectorAll("[data-research-fact]")) {
+      for (const span of row.querySelectorAll(":scope > span")) {
+        expect(span.className).toContain("break-words");
+        expect(span.className).not.toContain("truncate");
+      }
+    }
+    const model = q('[data-research-fact="summary-model"] > span:last-child');
+    expect(model.title).toBe(model.textContent);
+    const lineage = [...host.querySelectorAll("[data-research-lineage]")];
+    expect(lineage).toHaveLength(2);
+    for (const line of lineage) {
+      expect(line.outerHTML).not.toContain("break-all");
+      expect([...line.querySelectorAll("span")].map((span) => span.className)).toEqual(["whitespace-nowrap", "whitespace-nowrap"]);
+    }
+  });
+
+  it("puts destructive text on the card, not the button wash", async () => {
+    server({ tasks: [task({ status: "running" })], experiments: [experiment()] });
+    await render();
+    await openDetails(host);
+    for (const button of [q("[data-research-stop]"), q('[data-research-action="terminate"]')]) {
+      expect(button.className).toContain("!bg-transparent");
+      expect(button.className).toContain("text-danger");
+    }
+  });
+
+  it("gives dropdowns and text boxes a focus ring", async () => {
+    await render();
+    const classes = q("[data-research-t3]").className;
+    expect(classes).toContain("data-select-trigger");
+    expect(classes).toContain("focus-visible]:ring-2");
+    expect(classes).toContain("focus-visible]:ring-focus");
   });
 });
 
@@ -331,7 +384,10 @@ describe("owner task controls", () => {
 
   it("sends a follow-up to the task's thread and clears the text on success", async () => {
     const card = await open({ tasks: [running] });
-    expect(buttons(card, "Send instruction")[0]!.disabled).toBe(true);
+    const send = buttons(card, "Send instruction")[0]!;
+    expect(send.disabled).toBe(true);
+    expect(send.className).toContain("disabled:opacity-70");
+    expect(document.getElementById(send.getAttribute("aria-describedby")!)?.textContent).toBe("Type an instruction to send it.");
     await type(area(card), "  Also report the loss.  ");
     await click(buttons(card, "Send instruction")[0]);
     expect(posts()).toEqual([[`${taskPath}/message`, { message: "Also report the loss." }]]);
@@ -415,6 +471,8 @@ describe("owner task controls", () => {
     const raw = card.querySelector<HTMLElement>("[data-research-raw]")!;
     expect(raw.querySelector("pre")!.textContent).toBe(RAW);
     expect(raw.querySelector("img")).toBeNull();
+    expect(raw.innerHTML).not.toContain("max-h-");
+    expect(raw.innerHTML).not.toContain("overflow-auto");
     expect(raw.querySelector("[data-research-truncated]")?.textContent).toContain("Truncated");
     await click(buttons(raw, "Load more")[0]);
     expect(reads()).toEqual([`${taskPath}/read`, `${taskPath}/read?after=4`]);

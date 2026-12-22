@@ -16,9 +16,9 @@ export function CostPanel({ budget, experiments, provisions, operations, onChang
     <section className="flex min-w-0 flex-col gap-2 rounded-xl border border-hairline/40 bg-card p-4" data-research-cost>
       <Heading>{t("researchT3.manage.cost")}</Heading>
       <Fact data-research-fact="limit" label={t("researchT3.manage.limit")} value={!policy || policy.periodBudgetUsd === null ? t("researchT3.manage.noLimit") : t("researchT3.manage.limitValue", { amount: usd(policy.periodBudgetUsd), days: policy.periodDays })} />
-      <Fact data-research-fact="estimated" label={t("researchT3.manage.estimated")} value={cost.estimated === null ? missing : usd(cost.estimated)} />
+      <Fact data-research-fact="estimated" label={t("researchT3.manage.estimated")} value={cost.estimated === null ? missing : t("researchT3.manage.estimatedValue", { amount: usd(cost.estimated), count: cost.estimatedJobs, total: cost.jobs })} />
       <Fact data-research-fact="measured" label={t("researchT3.manage.measured")} value={cost.measured === null ? missing : t("researchT3.manage.measuredValue", { amount: usd(cost.measured), count: cost.measuredJobs, total: cost.jobs })} />
-      <Fact data-research-fact="unknown-cost" label={t("researchT3.manage.unknownCost")} value={t("researchT3.manage.unknownCostValue", { count: cost.unsettledJobs })} />
+      <Fact data-research-fact="unknown-cost" label={t("researchT3.manage.unknownCost")} value={t("researchT3.manage.unknownCostValue", { none: cost.unestimatedJobs, estimated: cost.unsettledJobs - cost.unestimatedJobs })} />
       {cost.reserved !== null && <Fact data-research-fact="reserved" label={t("researchT3.manage.reserved")} value={usd(cost.reserved)} />}
       <Note>{t("researchT3.manage.lag")}</Note>
       {cloud && <Note>{t("researchT3.manage.extraCharges")}</Note>}

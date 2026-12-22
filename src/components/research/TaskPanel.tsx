@@ -87,8 +87,9 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
   };
   const thread = (taskId: string) => {
     const id = tasks.find((item) => item.taskId === taskId)?.threadId;
-    return id ? short(id) : t("researchT3.manage.threadUnknown");
+    return id ? <span className="whitespace-nowrap" title={id}>{short(id)}</span> : t("researchT3.manage.threadUnknown");
   };
+  const route = (from: string, to: string) => <>{thread(from)} → {thread(to)}</>;
 
   return (
     <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-hairline/40 bg-card p-4" data-research-tasks>
@@ -104,8 +105,8 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
           {task.status === "waiting-input" && <p role="status" className="text-[12px] leading-relaxed text-warning" data-research-approval>{t("researchT3.manage.approval")}</p>}
           {task.error && <Note>{task.error}</Note>}
           {task.failureKind && task.failureKind !== "unknown" && <Note tone="warning">{t("researchT3.tasks.failure", { kind: task.failureKind })}</Note>}
-          {task.handoffFromTaskId && <p className="break-all text-[12px] text-ink-secondary" data-research-lineage>{t("researchT3.tasks.handoffFrom", { taskId: task.handoffFromTaskId })} · {thread(task.handoffFromTaskId)} → {thread(task.taskId)}</p>}
-          {task.handoffToTaskIds?.map((target) => <p key={target} className="break-all text-[12px] text-ink-secondary" data-research-lineage>{t("researchT3.tasks.handoffTo", { taskId: target })} · {thread(task.taskId)} → {thread(target)}</p>)}
+          {task.handoffFromTaskId && <p className="break-words text-[12px] text-ink-secondary" data-research-lineage>{t("researchT3.tasks.handoffFrom", { taskId: task.handoffFromTaskId })} · {route(task.handoffFromTaskId, task.taskId)}</p>}
+          {task.handoffToTaskIds?.map((target) => <p key={target} className="break-words text-[12px] text-ink-secondary" data-research-lineage>{t("researchT3.tasks.handoffTo", { taskId: target })} · {route(task.taskId, target)}</p>)}
           {task.trackingReleased && <Note tone="warning">{t("researchT3.tasks.released")}</Note>}
           {task.hasThread && ["completed", "failed", "stopped"].includes(task.status) && policy.allowedSelections.length > 0 && !task.trackingReleased && (() => {
             const choice = switches[task.taskId];
@@ -118,7 +119,7 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
             return <div className="flex min-w-0 flex-col gap-2 rounded-md bg-muted/30 p-2" data-research-task-switch>
               <label className="block">
                 <div className="mb-1 text-[12px] text-ink-secondary">{t("researchT3.tasks.switchModel")}</div>
-                <Select className="w-full" aria-label={t("researchT3.tasks.switchModel")} disabled={busy !== null} value={value} onChange={(event) => {
+                <Select className="w-full" aria-label={t("researchT3.tasks.switchModel")} title={candidate ? `${candidate.instanceId} · ${candidate.model}` : undefined} disabled={busy !== null} value={value} onChange={(event) => {
                   const next = policy.allowedSelections.find((item) => selectionKey(item) === event.target.value);
                   const nextStrategy = !currentInstance || !next || currentInstance !== next.instanceId ? "handoff" as const : strategy;
                   setSwitches((current) => ({ ...current, [task.taskId]: { key: event.target.value, strategy: nextStrategy } }));
@@ -128,7 +129,7 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
               </label>
               <label className="block">
                 <div className="mb-1 text-[12px] text-ink-secondary">{t("researchT3.tasks.strategy")}</div>
-                <Select className="w-full" aria-label={t("researchT3.tasks.strategy")} disabled={busy !== null} value={strategy} onChange={(event) => setSwitches((current) => ({ ...current, [task.taskId]: { key: value, strategy: event.target.value as "same-thread" | "handoff" } }))}>
+                <Select className="w-full" aria-label={t("researchT3.tasks.strategy")} title={t(strategy === "handoff" ? "researchT3.tasks.handoff" : "researchT3.tasks.sameThread")} disabled={busy !== null} value={strategy} onChange={(event) => setSwitches((current) => ({ ...current, [task.taskId]: { key: value, strategy: event.target.value as "same-thread" | "handoff" } }))}>
                   <option value="same-thread" disabled={requiresHandoff}>{t("researchT3.tasks.sameThread")}</option>
                   <option value="handoff">{t("researchT3.tasks.handoff")}</option>
                 </Select>

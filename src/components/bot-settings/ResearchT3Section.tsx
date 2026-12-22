@@ -9,7 +9,7 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { Select } from "../Select";
 import { inputCls } from "./field";
 import { codeOf, policyOf, problem, selectionKey, short, type ModelOptionValue, type ModelPolicy, type ModelSelection } from "../research/model";
-import { buttonCls, Fact, Heading, Notice } from "../research/parts";
+import { buttonCls, Fact, Heading, Notice, fieldFocusCls } from "../research/parts";
 import { ResearchManagement } from "../research/ResearchManagement";
 
 const OAUTH_ACCESS_LEVELS = [
@@ -301,7 +301,7 @@ function ResearchT3({ botId }: { botId: string }) {
   const spin = (name: string) => busy === name && <Loader2 size={13} className="animate-spin" />;
 
   return (
-    <div className="flex flex-col gap-4" data-research-t3>
+    <div className={cn("flex flex-col gap-4", fieldFocusCls)} data-research-t3>
       <p className="text-[13px] leading-relaxed text-ink-secondary">{t("researchT3.intro")}</p>
 
       {current && <ResearchManagement key={current.projectId} botId={botId} binding={current} projectTitle={projects?.find((project) => project.id === current.projectId)?.title ?? null}
@@ -428,7 +428,7 @@ function ResearchT3({ botId }: { botId: string }) {
                 <label key={project.id} data-research-project={project.id} data-unavailable={unavailable ? "" : undefined} className={cn("flex items-start gap-2 text-[13px]", unavailable ? "cursor-not-allowed text-ink-secondary" : "cursor-pointer text-ink")}>
                   <input type="radio" name={`research-project-${botId}`} className="mt-0.5" value={project.id} checked={selected === project.id} disabled={!idle || unavailable} onChange={() => { setPicked(project.id); setBindingNote({}); }} />
                   <span className="min-w-0">
-                    <span className="block truncate">{project.title}</span>
+                    <span className="block truncate" title={project.title}>{project.title}</span>
                     <span className="block truncate text-[12px] text-ink-secondary">
                       {short(project.id)}{elsewhere ? ` · ${t("researchT3.binding.takenElsewhere")}` : project.archived ? ` · ${t("researchT3.binding.archived")}` : ""}
                     </span>

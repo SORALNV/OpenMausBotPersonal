@@ -19,7 +19,7 @@ function Chart({ metric, points }: { metric: Metric; points: Point[] }) {
         <span>{label(metric)}</span>
         <span className="tabular-nums">{t("researchT3.manage.range", { low: String(low), high: String(high), count: points.length })}</span>
       </figcaption>
-      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={label(metric)} className="h-auto w-full max-w-full text-accent">
+      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={label(metric)} className="h-auto w-full max-w-[300px] text-accent">
         {points.length > 1 && <polyline fill="none" stroke="currentColor" strokeWidth={2} points={points.map((point) => `${x(point)},${y(point)}`).join(" ")} />}
         {points.map((point, index) => <circle key={index} cx={x(point)} cy={y(point)} r={points.length > 60 ? 1.5 : 4} fill="currentColor"><title>{`${when(point.at)} · ${point.value}`}</title></circle>)}
       </svg>
