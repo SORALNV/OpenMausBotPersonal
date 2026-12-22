@@ -135,7 +135,6 @@ describe("tasks", () => {
     expect([...host.querySelectorAll("button")].filter((button) => /approve/i.test(button.textContent ?? ""))).toEqual([]);
     await openDetails(card);
     expect(fact(card, "thread")).toContain("thread-second-0002");
-    expect(card.textContent).toContain("ask this bot in chat");
   });
 
   it("shows the saved handoff unchanged, as Markdown and JSON", async () => {
@@ -309,5 +308,128 @@ describe("narrow windows", () => {
     expect(view.innerHTML).not.toMatch(/(^|[\s"])(min-)?w-\[\d/);
     expect(view.querySelector("[data-research-chart] svg")!.getAttribute("class")).toContain("w-full");
     expect(view.querySelector(`[title="${"a".repeat(200)}"]`)!.className).toContain("truncate");
+  });
+});
+
+describe("owner task controls", () => {
+  const running = task({ status: "running" });
+  const taskPath = "/api/research-t3/tasks/rt_0000000000000001";
+  const open = async (state: State, over?: (call: Call) => unknown) => {
+    server(state, over);
+    await render();
+    const card = q('[data-research-task="rt_0000000000000001"]');
+    await openDetails(card);
+    return card;
+  };
+  const type = async (area: HTMLTextAreaElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, value);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const area = (card: HTMLElement) => card.querySelector("textarea")!;
+
+  it("sends a follow-up to the task's thread and clears the text on success", async () => {
+    const card = await open({ tasks: [running] });
+    expect(buttons(card, "Send instruction")[0]!.disabled).toBe(true);
+    await type(area(card), "  Also report the loss.  ");
+    await click(buttons(card, "Send instruction")[0]);
+    expect(posts()).toEqual([[`${taskPath}/message`, { message: "Also report the loss." }]]);
+    expect(area(card).value).toBe("");
+    expect(card.textContent).toContain("Instruction sent.");
+  });
+
+  it("keeps the text and shows the server's error", async () => {
+    const card = await open({ tasks: [running] }, (call) => call.path.endsWith("/message") ? new ApiError("A previous follow-up is unresolved.", 409, { code: "launch_outstanding" }) : undefined);
+    await type(area(card), "Try again");
+    await click(buttons(card, "Send instruction")[0]);
+    expect(card.querySelector('[data-research-follow-up] [role="alert"]')?.textContent).toBe("A previous follow-up is unresolved.");
+    expect(area(card).value).toBe("Try again");
+  });
+
+  it("does not report an unconfirmed delivery as sent", async () => {
+    const card = await open({ tasks: [running] }, (call) => call.path.endsWith("/message") ? { operationId: "op_1", status: "unknown", outcomeUnknown: true } : undefined);
+    await type(area(card), "Maybe");
+    await click(buttons(card, "Send instruction")[0]);
+    expect(area(card).value).toBe("Maybe");
+    expect(card.textContent).toContain("Delivery is not confirmed.");
+    expect(card.textContent).not.toContain("Instruction sent.");
+  });
+
+  it("is disabled while the request is in flight", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const card = await open({ tasks: [running] }, (call) => call.path.endsWith("/message") ? new Promise((resolve) => { finish = resolve; }) : undefined);
+    await type(area(card), "Slow one");
+    await click(buttons(card, "Send instruction")[0]);
+    expect(area(card).disabled).toBe(true);
+    expect(buttons(card, "Send instruction")[0]!.disabled).toBe(true);
+    await act(async () => { finish({}); });
+    await settle();
+    expect(area(card).disabled).toBe(false);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each([
+    [{ status: "unknown" }, "state is unknown"],
+    [{ status: "pending-launch", hasThread: false, threadId: undefined }, "no research thread yet"],
+    [{ status: "waiting-input" }, "waits for approval"],
+  ])("offers no composer for %o", async (over, reason) => {
+    const card = await open({ tasks: [task(over)] });
+    expect(card.querySelector("textarea")).toBeNull();
+    expect(card.querySelector("[data-research-follow-up]")?.textContent).toContain(reason);
+  });
+
+  it("stops a research run only after a confirmation that leaves compute jobs alone", async () => {
+    const card = await open({ tasks: [running], experiments: [experiment()] });
+    await click(card.querySelector("[data-research-stop]"));
+    expect(dialog()!.textContent).toContain("It does not stop compute jobs");
+    await click(buttons(dialog()!, "Cancel")[0]);
+    expect(posts()).toEqual([]);
+    await click(card.querySelector("[data-research-stop]"));
+    await click([...dialog()!.querySelectorAll("button")].at(-1));
+    expect(posts()).toEqual([[`${taskPath}/stop`, {}]]);
+    expect(card.querySelector("[data-research-stop]")!.textContent).toBe("Stop research run");
+  });
+
+  it("shows a refused stop inline, and offers no stop for a finished task", async () => {
+    const card = await open({ tasks: [running] }, (call) => call.path.endsWith("/stop") ? new ApiError("This task cannot be stopped while it is completed.", 409, { code: "conflict" }) : undefined);
+    await click(card.querySelector("[data-research-stop]"));
+    await click([...dialog()!.querySelectorAll("button")].at(-1));
+    expect(card.querySelector('[role="alert"]')?.textContent).toContain("cannot be stopped");
+    act(() => root.unmount());
+    root = createRoot(host);
+    expect((await open({ tasks: [task()] })).querySelector("[data-research-stop]")).toBeNull();
+  });
+
+  const RAW = "CANARY-raw-line-1\n  <img src=x onerror=alert(1)> **kept**";
+  const page = (position: number, text: string, more: boolean) => ({ thread: { token: TOKEN, worktreePath: SSHKEY }, nextPosition: position, hasMore: more,
+    items: [{ position, type: "assistant_message", role: "assistant", text, truncated: more, secret: APIKEY }] });
+  const reads = () => fx.calls.filter((call) => call.path.includes("/read")).map((call) => call.path);
+
+  it("loads raw output only on demand, pages it, and renders it as text apart from the handoff", async () => {
+    const card = await open({ tasks: [task({ handoffId: "rh_0000000000000001" })] },
+      (call) => call.path === `${taskPath}/read` ? page(4, RAW, true) : call.path === `${taskPath}/read?after=4` ? page(9, "second page", false) : undefined);
+    expect(reads()).toEqual([]);
+    await click(buttons(card, "View saved handoff")[0]);
+    await click(buttons(card, "Load raw output")[0]);
+    const raw = card.querySelector<HTMLElement>("[data-research-raw]")!;
+    expect(raw.querySelector("pre")!.textContent).toBe(RAW);
+    expect(raw.querySelector("img")).toBeNull();
+    expect(raw.querySelector("[data-research-truncated]")?.textContent).toContain("Truncated");
+    await click(buttons(raw, "Load more")[0]);
+    expect(reads()).toEqual([`${taskPath}/read`, `${taskPath}/read?after=4`]);
+    expect([...raw.querySelectorAll("pre")].map((pre) => pre.textContent)).toEqual([RAW, "second page"]);
+    expect(buttons(raw, "Load more")).toEqual([]);
+    const handoff = card.querySelector<HTMLElement>("[data-research-handoff]")!;
+    expect(handoff.textContent).not.toContain("CANARY-raw-line-1");
+    expect(raw.textContent).not.toContain("# Raw handoff");
+    expect(handoff.contains(raw) || raw.contains(handoff)).toBe(false);
+    for (const canary of CANARIES) expect(document.body.innerHTML).not.toContain(canary);
+  });
+
+  it("shows a read error inline", async () => {
+    const card = await open({ tasks: [running] }, (call) => call.path.includes("/read") ? new ApiError("Nothing answered.", 502, { code: "unreachable" }) : undefined);
+    await click(buttons(card, "Load raw output")[0]);
+    expect(card.querySelector('[data-research-raw] [role="alert"]')?.textContent).toBe("Nothing answered.");
   });
 });

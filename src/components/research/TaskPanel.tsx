@@ -6,6 +6,7 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { Select } from "../Select";
 import { problem, selectionKey, short, when, type ModelPolicy, type ModelSelection, type TaskRow } from "./model";
+import { FollowUp, RawOutput, StopRun } from "./TaskControls";
 import { buttonCls, Disclosure, Fact, Heading, Note, Notice } from "./parts";
 
 const STATE_KEYS: Record<string, LocaleKey> = {
@@ -161,8 +162,8 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
             <Fact data-research-fact="thread" label={t("researchT3.manage.thread")} value={task.threadId ? <span title={task.threadId}>{task.threadId}</span> : t("researchT3.manage.threadUnknown")} />
             {task.t3Status && <Fact label={t("researchT3.manage.serverStatus")} value={task.t3Status} />}
             {task.effectiveRuntimeMode && <Fact label={t("researchT3.manage.access")} value={task.t3RuntimeMode ?? task.effectiveRuntimeMode} />}
-            {["accepted", "running", "waiting-input"].includes(task.status) && <Note>{t("researchT3.manage.chatOnly")}</Note>}
-            <Note>{t("researchT3.manage.outputNotHere")}</Note>
+            <FollowUp task={task} onChanged={onChanged} />
+            <StopRun task={task} onChanged={onChanged} />
             {task.handoffId && <div className="flex min-w-0 flex-col gap-2">
               <div><button type="button" className={buttonCls} disabled={busy !== null} onClick={() => loadHandoff(task.taskId)}>{spin(`${task.taskId}:handoff`)}{t("researchT3.tasks.viewHandoff")}</button></div>
               {handoffs[task.taskId] && <div className="flex min-w-0 flex-col gap-2" data-research-handoff>
@@ -175,6 +176,7 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
                 ))}
               </div>}
             </div>}
+            <RawOutput task={task} />
           </div>}</Disclosure>
         </article>
       ))}

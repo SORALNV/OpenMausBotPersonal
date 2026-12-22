@@ -1,6 +1,6 @@
 # Research T3 Phase 5: research management UI
 
-Status: implemented on `feat/research-t3-phase5-ui`. It is a view over the Phase 1–4 owner routes, inside the existing Bot Research T3 settings. It adds no server route and no write operation.
+Status: `feat/research-t3-phase5-ui`, merged into `feat/research-t3-phase5`. It is a view over the owner routes, inside the existing Bot Research T3 settings. The UI adds no server route itself.
 
 ## Where it appears
 
@@ -13,6 +13,7 @@ Personal build, owner or admin, and a Bot that has a Research T3 binding record 
 | `ResearchManagement.tsx` | Status summary; loads each source separately so one failure leaves the others |
 | `TaskPanel.tsx` | Task list, lineage, approval guidance, detail, handoff, follow-ups, model switch, reconcile/retry/release |
 | `ExperimentPanel.tsx` | Experiment list, detail, anomaly flags, per-job operations |
+| `TaskControls.tsx` | Follow-up composer, research run stop, raw output |
 | `ComputeActions.tsx` | The four compute operations, each with its own confirmation |
 | `CostPanel.tsx` | Limit, estimated, measured, unknown, reservations; instances that have no job |
 | `MetricsPanel.tsx` | Charts of recorded values; not-collected list; artifacts and checkpoints |
@@ -23,7 +24,7 @@ Personal build, owner or admin, and a Bot that has a Research T3 binding record 
 | Panel | Source |
 | --- | --- |
 | Summary | `GET /api/research-t3`, `GET /api/bots/:botId/research-binding`, `GET /api/research-t3/projects` |
-| Tasks | `GET /api/bots/:botId/research-tasks`; `GET /api/research-t3/tasks/:taskId/handoff` on request |
+| Tasks | `GET /api/bots/:botId/research-tasks`; `GET .../tasks/:taskId/handoff` and `GET .../tasks/:taskId/read?after=` on request |
 | Experiments, metrics | `GET /api/research-compute/experiments?botId=`, `GET /api/research-compute/capabilities` |
 | Cost | `GET /api/bots/:botId/research-compute-policy`, `GET /api/research-compute/provisions?botId=`, the experiments above |
 
@@ -50,6 +51,16 @@ Compute, never merged:
 
 A button appears only when the provider adapter declares the operation. Instance-level buttons appear for a registered instance with no job in this project.
 
+## Owner task controls
+
+In a task's detail, against `/api/research-t3/tasks/:id/`:
+
+- `POST message` `{message}` (1–4000 characters): offered only for a confirmed, tracked thread that is not waiting for approval. The text is cleared only when the answer is neither unconfirmed nor a repeat of an earlier send.
+- `POST stop` `{}`: "Stop research run", for accepted, running and waiting tasks, after a confirmation saying compute jobs are not stopped. It is not "Stop compute job".
+- `GET read?after=`: "Raw research server output", loaded on demand, paged by `nextPosition`, rendered as text with truncated items marked, in its own section apart from the saved handoff. Item text is not redacted by the UI.
+
+These routes are built by the server half of this phase; the UI is tested against their contract with fakes.
+
 ## Unknown values and why
 
 | Value | Why |
@@ -58,7 +69,7 @@ A button appears only when the provider adapter declares the operation. Instance
 | GPU, VRAM, temperature, power, CPU, RAM, disk | Null unless an adapter or an `OMB_METRIC` log line supplies a number |
 | Artifacts | No field exists; nothing is collected |
 | Checkpoints | No adapter can retrieve them |
-| Thread output, AI summary | No owner route returns them |
+| AI summary | No owner route returns one |
 | Accepted time | The ledger records creation and last update only |
 | OOM versus NaN/Inf | The monitor records one sentence for both |
 
@@ -66,6 +77,5 @@ Charts plot `metricHistory` values only, one point per recorded check. No cost c
 
 ## Not implemented
 
-- Adding an instruction to a thread and stopping a T3 run: the server offers both only to the Bot's `research_t3` tool. There is no owner route, so the view says to ask the Bot in chat or use research T3.
 - Approval or question answering, artifact and checkpoint download, resource registration, instance purchase, provision reconciliation.
 - Polling: the view loads on open, after an action and on Refresh.
