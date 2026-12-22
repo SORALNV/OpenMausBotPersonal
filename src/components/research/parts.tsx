@@ -28,15 +28,16 @@ export function Note({ children, tone }: { children: ReactNode; tone?: "warning"
 
 export function Disclosure({ label, children }: { label: string; children: () => ReactNode }) {
   const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(false);
   const id = useId();
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div>
-        <button type="button" className={`${buttonCls} ui-button-ghost`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        <button type="button" className={`${buttonCls} ui-button-ghost`} aria-expanded={open} aria-controls={id} onClick={() => { setOpen(!open); setShown(true); }}>
           {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}{label}
         </button>
       </div>
-      <div id={id} hidden={!open} className="flex min-w-0 flex-col gap-1">{open && children()}</div>
+      <div id={id} hidden={!open} className="flex min-w-0 flex-col gap-1">{shown && children()}</div>
     </div>
   );
 }

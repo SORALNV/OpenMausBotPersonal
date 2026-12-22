@@ -54,4 +54,6 @@ For a Bot with a binding record, `ResearchT3Section` renders `src/components/res
 
 States handled: loading, per-source error beside the summary, empty tasks and experiments, binding off, waiting for approval, disabled or absent operations, not-collected metrics.
 
+Task details also hold the owner follow-up composer, "Stop research run" and on-demand raw output (`research/TaskControls.tsx`).
+
 New strings are `researchT3.manage.*` in `en.json`; other language packs use the English fallback. Tests: `src/components/research/ResearchManagement.dom.test.ts`.
