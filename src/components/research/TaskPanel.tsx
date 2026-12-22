@@ -5,9 +5,10 @@ import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { Select } from "../Select";
-import { problem, selectionKey, short, when, type ModelPolicy, type ModelSelection, type TaskRow } from "./model";
+import { problem, selectionKey, when, type ModelPolicy, type ModelSelection, type TaskRow } from "./model";
 import { FollowUp, RawOutput, StopRun } from "./TaskControls";
-import { buttonCls, Disclosure, Fact, Heading, Note, Notice } from "./parts";
+import { Evidence } from "./ExperimentPanel";
+import { buttonCls, Disclosure, Fact, Heading, Id, Note, Notice } from "./parts";
 
 const STATE_KEYS: Record<string, LocaleKey> = {
   "pending-launch": "researchT3.manage.state.waiting",
@@ -87,7 +88,7 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
   };
   const thread = (taskId: string) => {
     const id = tasks.find((item) => item.taskId === taskId)?.threadId;
-    return id ? <span className="whitespace-nowrap" title={id}>{short(id)}</span> : t("researchT3.manage.threadUnknown");
+    return id ? <Id kind="thread" id={id} /> : t("researchT3.manage.threadUnknown");
   };
   const route = (from: string, to: string) => <>{thread(from)} → {thread(to)}</>;
 
@@ -101,7 +102,7 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
           <Fact label={t("researchT3.tasks.model")} value={taskModel(task)} />
           {task.createdAt && <Fact label={t("researchT3.manage.created")} value={when(task.createdAt)} />}
           {task.updatedAt && <Fact label={t("researchT3.manage.updated")} value={when(task.updatedAt)} />}
-          <Fact data-research-fact="sync" label={t("researchT3.tasks.syncState")} value={task.lastSyncAt ? `${task.connectionState ?? t("researchT3.manage.unknown")} · ${when(task.lastSyncAt)}${task.syncEvidence ? ` · ${task.syncEvidence}` : ""}` : t("researchT3.manage.notRecorded")} />
+          <Fact data-research-fact="sync" label={t("researchT3.tasks.syncState")} value={task.lastSyncAt ? <>{task.connectionState ?? t("researchT3.manage.unknown")} · {when(task.lastSyncAt)}{task.syncEvidence && <> · <Evidence code={task.syncEvidence} /></>}</> : t("researchT3.manage.notRecorded")} />
           {task.status === "waiting-input" && <p role="status" className="text-[12px] leading-relaxed text-warning" data-research-approval>{t("researchT3.manage.approval")}</p>}
           {task.error && <Note>{task.error}</Note>}
           {task.failureKind && task.failureKind !== "unknown" && <Note tone="warning">{t("researchT3.tasks.failure", { kind: task.failureKind })}</Note>}
@@ -119,7 +120,7 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
             return <div className="flex min-w-0 flex-col gap-2 rounded-md bg-muted/30 p-2" data-research-task-switch>
               <label className="block">
                 <div className="mb-1 text-[12px] text-ink-secondary">{t("researchT3.tasks.switchModel")}</div>
-                <Select className="w-full" aria-label={t("researchT3.tasks.switchModel")} title={candidate ? `${candidate.instanceId} · ${candidate.model}` : undefined} disabled={busy !== null} value={value} onChange={(event) => {
+                <Select wrap className="w-full" aria-label={t("researchT3.tasks.switchModel")} title={candidate ? `${candidate.instanceId} · ${candidate.model}` : undefined} disabled={busy !== null} value={value} onChange={(event) => {
                   const next = policy.allowedSelections.find((item) => selectionKey(item) === event.target.value);
                   const nextStrategy = !currentInstance || !next || currentInstance !== next.instanceId ? "handoff" as const : strategy;
                   setSwitches((current) => ({ ...current, [task.taskId]: { key: event.target.value, strategy: nextStrategy } }));
@@ -129,7 +130,7 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
               </label>
               <label className="block">
                 <div className="mb-1 text-[12px] text-ink-secondary">{t("researchT3.tasks.strategy")}</div>
-                <Select className="w-full" aria-label={t("researchT3.tasks.strategy")} title={t(strategy === "handoff" ? "researchT3.tasks.handoff" : "researchT3.tasks.sameThread")} disabled={busy !== null} value={strategy} onChange={(event) => setSwitches((current) => ({ ...current, [task.taskId]: { key: value, strategy: event.target.value as "same-thread" | "handoff" } }))}>
+                <Select wrap className="w-full" aria-label={t("researchT3.tasks.strategy")} title={t(strategy === "handoff" ? "researchT3.tasks.handoff" : "researchT3.tasks.sameThread")} disabled={busy !== null} value={strategy} onChange={(event) => setSwitches((current) => ({ ...current, [task.taskId]: { key: value, strategy: event.target.value as "same-thread" | "handoff" } }))}>
                   <option value="same-thread" disabled={requiresHandoff}>{t("researchT3.tasks.sameThread")}</option>
                   <option value="handoff">{t("researchT3.tasks.handoff")}</option>
                 </Select>
@@ -159,8 +160,8 @@ export function TaskPanel({ tasks, policy, onChanged }: { tasks: TaskRow[]; poli
             </div>
           ))}
           <Disclosure label={t("researchT3.manage.details")}>{() => <div className="flex min-w-0 flex-col gap-1" data-research-task-detail>
-            <Fact data-research-fact="task-id" label={t("researchT3.manage.taskId")} value={<span title={task.taskId}>{task.taskId}</span>} />
-            <Fact data-research-fact="thread" label={t("researchT3.manage.thread")} value={task.threadId ? <span title={task.threadId}>{task.threadId}</span> : t("researchT3.manage.threadUnknown")} />
+            <Fact data-research-fact="task-id" label={t("researchT3.manage.taskId")} value={<Id full kind="task" id={task.taskId} />} />
+            <Fact data-research-fact="thread" label={t("researchT3.manage.thread")} value={task.threadId ? <Id full kind="thread" id={task.threadId} /> : t("researchT3.manage.threadUnknown")} />
             {task.t3Status && <Fact label={t("researchT3.manage.serverStatus")} value={task.t3Status} />}
             {task.effectiveRuntimeMode && <Fact label={t("researchT3.manage.access")} value={task.t3RuntimeMode ?? task.effectiveRuntimeMode} />}
             <FollowUp task={task} onChanged={onChanged} />

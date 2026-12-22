@@ -429,6 +429,44 @@ describe("compute settings", () => {
   });
 });
 
+describe("the whole section", () => {
+  // Every field the owner routes send, so each panel renders for real.
+  const selection = { instanceId: "codex", model: "gpt-test" };
+  const policy = { defaultSelection: selection, allowedSelections: [selection], priority: ["codex/gpt-test/{}"], allowBotSwitch: false, autoSwitch: false, switchConditions: [] };
+  const task = { taskId: "rt_0123456789abcdef", threadId: "thread-0123456789abcdef", title: "Finished task", projectId: "project-gamma-0003", status: "completed", t3Status: "completed",
+    providerInstanceId: "codex", model: "gpt-test", modelSelection: selection, hasThread: true, retryable: false, trackingReleased: false, connectionState: "connected",
+    lastSyncAt: "2026-12-21T00:00:00.000Z", syncEvidence: "thread-read", createdAt: "2026-12-20T00:00:00.000Z", updatedAt: "2026-12-21T00:00:00.000Z", operations: [] };
+  const computePolicy = { botId: "scout", environmentId: ENV, projectId: "project-gamma-0003", allowedResourceIds: ["cr_0123456789abcdef"], allowBotSubmit: true, allowPaidProvisioning: false,
+    autoStopOnBudget: false, stallAfterMinutes: 90, periodDays: 14, periodBudgetUsd: 100, maxJobUsd: 10, maxRuntimeSeconds: 3600, maxConcurrentJobs: 2, maxInstances: 1 };
+  const resource = { id: "cr_0123456789abcdef", name: "Research SSH", provider: "ssh", enabled: true, instanceState: "not-applicable", billingStop: "not-applicable",
+    hourlyRateUsd: 0.2, ancillaryReserveUsd: 0.1, maxJobUsd: 5, credentialConfigured: true, capabilities: { operations: ["submit_job"] } };
+
+  it("renders connection, binding, tasks and compute settings without an error", async () => {
+    const errors = vi.spyOn(console, "error");
+    server({ bound: binding({ modelPolicy: policy }), tasks: [task], computePolicy, computeResources: [resource] });
+    await render();
+    await settle();
+    await settle();
+    for (const part of ["connection", "capabilities", "binding", "management", "tasks", "experiments", "cost", "compute"]) {
+      expect(host.querySelector(`[data-research-${part}]`), part).not.toBeNull();
+    }
+    expect(host.querySelector(`[data-research-task="${task.taskId}"]`)).not.toBeNull();
+    expect(host.querySelector("[data-research-compute]")?.textContent).toContain("Research SSH · ssh");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it("copies a project ID from the picker without picking the project", async () => {
+    await render();
+    await settle();
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Copy project ID project-alpha-0001"]')!;
+    expect(button.closest("label")).toBeNull();
+    await act(async () => { button.click(); });
+    expect(radio("project-alpha-0001").checked).toBe(false);
+  });
+});
+
 describe("errors", () => {
   it("says the server doesn't offer Research T3 when its routes are missing", async () => {
     server({}, () => new ApiError("not found", 404, { error: "not found" }));

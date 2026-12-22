@@ -18,6 +18,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
     return answer;
   },
 }));
+const copy = vi.hoisted(() => ({ copied: [] as string[], result: "copied" as "copied" | "failed" }));
+vi.mock("@/lib/copy-text", () => ({ copyText: async (text: string) => { copy.copied.push(text); return copy.result; } }));
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => true }));
 
 const { ApiError } = await import("@/state/store");
@@ -90,6 +92,8 @@ beforeEach(() => {
   setLocale("en");
   vi.stubEnv("VITE_OMB_PERSONAL", "1");
   fx.calls = [];
+  copy.copied = [];
+  copy.result = "copied";
   server();
   host = document.createElement("div");
   document.body.append(host);
@@ -361,6 +365,67 @@ describe("side-panel legibility", () => {
     expect(classes).toContain("data-select-trigger");
     expect(classes).toContain("focus-visible]:ring-2");
     expect(classes).toContain("focus-visible]:ring-focus");
+  });
+});
+
+describe("IDs, long labels and sync phrases", () => {
+  const twinA = "thread-shared-prefix-aaaa", twinB = "thread-shared-prefix-bbbb";
+
+  it("keeps same-prefix IDs apart in tooltips and copies the ID only", async () => {
+    server({ tasks: [task({ threadId: twinA, handoffToTaskIds: ["rt_0000000000000002"] }), task({ taskId: "rt_0000000000000002", threadId: twinB, handoffFromTaskId: "rt_0000000000000001" })], experiments: [experiment()] });
+    await render();
+    const line = q('[data-research-task="rt_0000000000000001"] [data-research-lineage]');
+    expect([...line.querySelectorAll("span")].map((span) => [span.textContent, span.title])).toEqual([["thread-s…", twinA], ["thread-s…", twinB]]);
+    await openDetails(host);
+    for (const [kind, id] of [["thread", twinA], ["task", "rt_0000000000000001"], ["project", PROJECT], ["experiment", "exp_0000000000000001"]] as const) {
+      const button = host.querySelector<HTMLButtonElement>(`button[data-research-copy="${kind}"][aria-label="Copy ${kind} ID ${id}"]`)!;
+      expect(button.tabIndex).toBe(0);
+      copy.copied = [];
+      await click(button);
+      expect(copy.copied).toEqual([id]);
+    }
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("says when copying failed and leaves the whole ID readable", async () => {
+    server({ tasks: [task()] });
+    copy.result = "failed";
+    await render();
+    await click(q('[data-research-fact="summary-project"] button[data-research-copy="project"]'));
+    expect(q('[data-research-fact="summary-project"] [role="alert"]').textContent).toContain(PROJECT);
+  });
+
+  it("lets the dropdown labels and the experiment title wrap", async () => {
+    const selection = { instanceId: "claudeAgent", model: "claude-test-with-a-long-model-name" };
+    server({ binding: bound({ modelPolicy: { defaultSelection: selection, allowedSelections: [selection] } }), tasks: [task()], experiments: [experiment()] });
+    await render();
+    const triggers = [...host.querySelectorAll("[data-research-task-switch] [data-select-trigger]")];
+    expect(triggers).toHaveLength(2);
+    for (const trigger of triggers) {
+      expect(trigger.getAttribute("title")).toBe(trigger.textContent);
+      expect(trigger.querySelector("span")!.className).toContain("break-words");
+      expect(trigger.querySelector("span")!.className).not.toContain("truncate");
+      expect(trigger.className).not.toMatch(/(^| )(absolute|h-7)( |$)/);
+    }
+    const title = q('[data-research-experiment] p[title="Train small model"]');
+    expect(title.className).toContain("break-words");
+    expect(title.className).not.toContain("truncate");
+  });
+
+  it.each([
+    ["launch-response", "launch reply"],
+    ["thread-read", "thread read"],
+    ["project-thread-list", "project thread list"],
+    ["send-response", "message reply"],
+    ["transport-error", "connection error"],
+  ])("says %s in words and keeps the code in the tooltip", async (code, words) => {
+    server({ tasks: [task({ connectionState: "connected", lastSyncAt: "2026-12-21T00:00:00.000Z", syncEvidence: code })] });
+    await render();
+    const sync = q('[data-research-fact="sync"]');
+    expect(sync.textContent).toContain("connected · ");
+    expect(sync.textContent).toContain(words);
+    expect(sync.textContent).not.toContain(code);
+    expect(sync.querySelector(`[title="${code}"]`)?.textContent).toBe(words);
   });
 });
 

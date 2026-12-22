@@ -1,5 +1,10 @@
 import { useId, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
+
+import { copyText, type CopyResult } from "@/lib/copy-text";
+import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
+import { short } from "./model";
 
 export const buttonCls = "ui-button ui-button-sm";
 // Destructive text clears 4.5:1 on the card, not on a button's wash; Settings' unlayered fill needs the `!`.
@@ -44,4 +49,31 @@ export function Disclosure({ label, children }: { label: string; children: () =>
       <div id={id} hidden={!open} className="flex min-w-0 flex-col gap-1">{shown && children()}</div>
     </div>
   );
+}
+
+const COPY_LABELS = {
+  thread: "researchT3.manage.copy.thread",
+  task: "researchT3.manage.copy.task",
+  project: "researchT3.manage.copy.project",
+  experiment: "researchT3.manage.copy.experiment",
+} as const satisfies Record<string, LocaleKey>;
+
+/** Copies the ID and nothing else. A failure stays on screen with the full ID, to be copied by hand. */
+export function CopyId({ kind, id }: { kind: keyof typeof COPY_LABELS; id: string }) {
+  const [result, setResult] = useState<CopyResult | null>(null);
+  return (
+    <>
+      <button type="button" className="ui-icon-button ui-button-ghost ms-1 !size-6 !min-h-0 !p-1 align-middle" aria-label={t(COPY_LABELS[kind], { id })} title={t(COPY_LABELS[kind], { id })}
+        onClick={() => void copyText(id).then(setResult)} data-research-copy={kind}>
+        {result === "copied" ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+      </button>
+      {result === "copied" && <span role="status" className="sr-only">{t("researchT3.manage.copy.done")}</span>}
+      {result === "failed" && <span role="alert" className="block break-all text-[12px] text-danger">{t("researchT3.manage.copy.failed", { id })}</span>}
+    </>
+  );
+}
+
+/** A short form on one line unless `full`; the whole ID is always in the tooltip. */
+export function Id({ kind, id, full }: { kind: keyof typeof COPY_LABELS; id: string; full?: boolean }) {
+  return <><span className={full ? "break-words" : "whitespace-nowrap"} title={id}>{full ? id : short(id)}</span><CopyId kind={kind} id={id} /></>;
 }
