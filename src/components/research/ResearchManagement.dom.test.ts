@@ -236,7 +236,7 @@ describe("cost", () => {
     expect(fact(cost, "limit")).toContain("$100.00 per 30 days");
     expect(fact(cost, "estimated")).toContain("$6.50 (jobs with an estimate: 2 of 2)");
     expect(fact(cost, "measured")).toContain("$1.25 (1 of 2 jobs)");
-    expect(fact(cost, "unknown-cost")).toContain("No estimate: 0 jobs. Estimate but no settled cost: 1 jobs");
+    expect(fact(cost, "unknown-cost")).toContain("Jobs with no estimate: 0. Jobs with an estimate but no settled cost: 1");
     expect(cost.textContent).toContain("can arrive late");
     expect(cost.textContent).toContain("RunPod volume");
   });
@@ -246,7 +246,7 @@ describe("cost", () => {
     await render();
     const cost = q("[data-research-cost]");
     expect(fact(cost, "estimated")).toContain("$1.25 (jobs with an estimate: 1 of 2)");
-    expect(fact(cost, "unknown-cost")).toContain("No estimate: 1 jobs. Estimate but no settled cost: 1 jobs");
+    expect(fact(cost, "unknown-cost")).toContain("Jobs with no estimate: 1. Jobs with an estimate but no settled cost: 1");
   });
 
   it("invents no amount when nothing is recorded", async () => {

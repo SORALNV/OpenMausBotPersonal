@@ -14006,7 +14006,7 @@
   "researchT3.manage.estimatedValue": "{amount} (jobs with an estimate: {count} of {total})",
   "researchT3.manage.measuredValue": "{amount} ({count} of {total} jobs)",
   "researchT3.manage.unknownCost": "Unknown",
-  "researchT3.manage.unknownCostValue": "No estimate: {none} jobs. Estimate but no settled cost: {estimated} jobs",
+  "researchT3.manage.unknownCostValue": "Jobs with no estimate: {none}. Jobs with an estimate but no settled cost: {estimated}",
   "researchT3.manage.reserved": "Instance reservations (estimate)",
   "researchT3.manage.lag": "Estimates come from your configured rates and are not a bill. Provider billing can arrive late.",
   "researchT3.manage.extraCharges": "Storage, bandwidth and other charges, such as a RunPod volume or a stopped Vast.ai instance's disk, may not be included.",
