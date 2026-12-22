@@ -43,7 +43,7 @@ const SECRET_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   // A block cut off by a length limit has no END line.
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/gu, "[redacted private key]"],
   [/\bBearer\s+[^\s"'<>]+/giu, "Bearer [redacted]"],
-  [/\b(OPENAI_API_KEY|ANTHROPIC_API_KEY|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|SECRET)\s*[:=]\s*[^\s,;]+/giu, "$1=[redacted]"],
+  [/\b(OPENAI_API_KEY|ANTHROPIC_API_KEY|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|SECRET)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, "$1=[redacted]"],
   [/\b([A-Z_][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, "$1=[redacted]"],
   [/(--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|client[-_]?secret|password|passwd|passphrase|secret|token)(?:=\s*|\s+))[^\s]+/giu, "$1[redacted]"],
   [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[A-Z0-9]{16})\b/gu, "[redacted secret]"],
