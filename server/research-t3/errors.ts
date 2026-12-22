@@ -1,3 +1,5 @@
+import { redactRecordText } from "../../shared/redact.ts";
+
 export type ResearchErrorCode =
   | "store_unavailable" | "not_connected" | "credentials_expired" | "environment_mismatch" | "invalid_base_url" | "invalid_request"
   | "unreachable" | "timeout" | "unauthorized" | "unsupported" | "t3_error" | "too_large" | "setup_failed" | "launch_outstanding"
@@ -37,11 +39,16 @@ export class ResearchError extends Error {
   }
 }
 
-/** Removes every given secret (and any bearer-looking token) from text that may reach a log, a route or a model. */
-export function scrub(text: string, secrets: readonly (string | undefined)[] = []): string {
+/** The text with each given secret value (8 characters or more) replaced. Credential-shaped text is not touched. */
+export function withoutSecretValues(text: string, secrets: readonly (string | undefined)[] = []): string {
   let out = text;
   for (const secret of secrets) if (secret && secret.length >= 8) out = out.split(secret).join("[redacted]");
-  return out.replace(/Bearer\s+[^\s"'<>]+/giu, "Bearer [redacted]").replace(/\b(eyJ[\w-]{10,}\.[\w.-]{10,})/gu, "[redacted]").slice(0, 600);
+  return out;
+}
+
+/** Removes every given secret, and any credential-shaped text, from a short message that may reach a log, a route or a model. */
+export function scrub(text: string, secrets: readonly (string | undefined)[] = []): string {
+  return redactRecordText(withoutSecretValues(text, secrets)).text.slice(0, 600);
 }
 
 export const isResearchError = (value: unknown): value is ResearchError => value instanceof ResearchError;

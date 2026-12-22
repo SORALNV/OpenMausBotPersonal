@@ -216,6 +216,20 @@ describe("compute safety and monitoring", () => {
     expect(f.host.compute.ownerExperiments("bot-a")[0]).toMatchObject({ status: "failed", connectionState: "connected", metricHistory: [{ values: { loss: null } }] });
   });
 
+  it("returns the end of a long log, redacted, not its first 600 characters", async () => {
+    const remote = { launches: 0, cancels: 0, state: "running", logs: "" };
+    const { f } = await setup({ remote });
+    const resource = saveSsh(f); savePolicy(f, [resource.id]);
+    await f.host.compute.submit("bot-a", submit(resource.id));
+    const experiment = f.host.compute.ownerExperiments("bot-a")[0]!;
+    remote.logs = `${"progress line\n".repeat(200)}API_KEY=abcdefgh-secret-value\nDONE-MARKER\n`;
+    const logs = await f.host.compute.logs("bot-a", experiment.id);
+    expect(logs.text).toContain("DONE-MARKER");
+    expect(logs.text).not.toContain("abcdefgh-secret-value");
+    expect(logs.text).toContain("API_KEY=[redacted]");
+    expect(logs.text.length).toBeGreaterThan(600);
+  });
+
   it("keeps cancel, terminate, billing verification and untrack as separate actions", async () => {
     let podExists = true;
     const calls: string[] = [];

@@ -156,6 +156,7 @@ import { isPersistentQuestionCard } from "../shared/ask-question.ts";
 import { parseToolScope, allowsTool, narrowsNativeTools } from "../shared/tool-scope.ts";
 import { NativeConnect, NATIVE_CONNECT_PROMPT } from "./native-connect.ts";
 import { createResearchT3Host, RESEARCH_T3_PROMPT, type ResearchT3Host } from "./research-t3/host.ts";
+import { companionDeletionRefusal } from "./research-t3/delete-guard.ts";
 import { YourComputerSettings, yourComputerSettingsRoute } from "./your-computer-settings.ts";
 import { type TeamComputersPayload } from "../shared/team-computer.ts";
 import { boatCreateRecoverySnapshot } from "./boat-create-idempotency.ts";
@@ -9233,10 +9234,13 @@ const teamSetupRequests = new TeamSetupRequestService({
   },
 });
 
-async function resolveAndSendTeamSetup(res: ServerResponse, args: { botId: string; threadId: string; requestId: string; behavior: string }, ownerReview: boolean): Promise<boolean> {
+async function resolveAndSendTeamSetup(res: ServerResponse, args: { botId: string; threadId: string; requestId: string; behavior: string }, ownerReview: boolean, companion: boolean): Promise<boolean> {
   const card = store.messagesFor(args.threadId).find((item) => item.card?.requestId === args.requestId && item.card.teamSetupRequest)?.card;
   if (!card) return false;
   if (args.behavior === "allow" && !ownerReview) { json(res, 403, { error: "Approve team setup or deletion from the desktop app or a paired Full-access device. In a local browser, wait until every bot is idle." }); return true; }
+  const deletion = args.behavior === "allow" ? card.teamSetupRequest?.deletion : undefined;
+  const boundRefusal = deletion && companionDeletionRefusal({ companion, botId: deletion.botId, bound: (botId) => researchT3?.boundToResearch(botId) ?? false });
+  if (boundRefusal) { json(res, 409, { error: boundRefusal, code: "research_bound" }); return true; }
   if (args.behavior === "allow" && !card.answered && !card.dismissed && !card.expired) {
     for (const operation of card.teamSetupRequest!.operations) {
       const before = store.bot(operation.botId);
@@ -9398,13 +9402,18 @@ function undoSkillCard(botId: string, threadId: string, messageId: string): Undo
   return { claimed: true, state: "undone" };
 }
 
-async function undoAppliedChange(res: ServerResponse, threadId: string, requestId: string): Promise<void> {
+async function undoAppliedChange(res: ServerResponse, threadId: string, requestId: string, companion: boolean): Promise<void> {
   const message = store.messagesFor(threadId).find((candidate) => candidate.card?.requestId === requestId);
   const card = message?.card;
   if (!message || !card) return json(res, 404, { error: "this change is no longer in the conversation" });
   // The proposing bot comes from the conversation, never from the card payload.
   const botId = message.from?.botId ?? store.botByThread(threadId)?.id;
   if (!botId) return json(res, 400, { error: "this change has no valid owner" });
+  // Undoing a team setup deletes the bots it created. A phone may not do that to a bot bound to Research T3.
+  const createdBound = (card.teamSetupRequest?.undo?.created ?? [])
+    .map((createdId) => companionDeletionRefusal({ companion, botId: createdId, bound: (id) => researchT3?.boundToResearch(id) ?? false }))
+    .find((reason) => reason !== null);
+  if (createdBound) return json(res, 409, { error: createdBound, code: "research_bound" });
   let result: UndoResult = { claimed: false };
   if (card.routineRequest) {
     const undone = routineRequests.undo({ botId, threadId, requestId });
@@ -12101,6 +12110,7 @@ const botPatchRoutes = createBotPatchRoutes({ turnBots: directTurnBots, modelSwi
 ROUTES.push(createBotLifecycleRoutes({
   store, routines: () => routines, interruptAllDirectThreads, cancelDirectTurnDispatch, revokeInternalCapabilitiesForThread,
   groupTurnsForBot, cancelGroupTurnOperations, runningTurnInstance, closeOpenApprovals, deleteBotWithLifecycle, deleteRefusal: (auth, botId) => memberDeleteRefusal(auth, store.bot(botId), Boolean(CLOUD_TEAM)),
+  researchBound: (botId) => researchT3?.boundToResearch(botId) ?? false,
 }));
 const skillsRoutes = createBotSkillsRoutes({ store, cfg, listBotSkills, readBotSkillFile, stagedSkillListing, team: Boolean(CLOUD_TEAM) }); ROUTES.push(createSkillsForAllBotsRoutes({ store, host: allBotsSkills }), skillsRoutes);
 ROUTES.push(createEmailRoutes({ service: emailService }));
@@ -12281,7 +12291,7 @@ ROUTES.push(createThreadModelRoutes({
 }));
 ROUTES.push(createUndoRoutes({
   refusal: (auth, threadId, requestId) => cardAnswerRefusal(auth, threadId, requestId, "allow"),
-  undo: (auth, res, threadId, requestId) => withDecisionActor(decisionActorFor(auth), () => undoAppliedChange(res, threadId, requestId)),
+  undo: (auth, res, threadId, requestId, companion) => withDecisionActor(decisionActorFor(auth), () => undoAppliedChange(res, threadId, requestId, companion)),
 }));
 ROUTES.push(createAntigravityLeftoverRoutes({
   hosted: Boolean(hostedModels),

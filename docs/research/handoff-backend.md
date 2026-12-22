@@ -170,9 +170,11 @@ Wiring: `server/research-t3/host.ts` composes the existing owner route with the 
 `research_t3` tool masks every string in a result before the Bot reads it (`host.ts`, `internal()`), and masks its error
 messages too. The owner's raw output route (`/tasks/:id/read`) masks server-side and reports `redaction: {applied, count}`.
 
-Shared redaction: `server/research-t3/handoff.ts` `redactSecrets` returns `{text, redactions}` and is used by handoff,
-records, manifests and output masking. It is not the same code as `shared/redact.ts` `redactSecretsInText`, which the
-rest of the app uses. Unifying the two is an open item.
+Shared redaction: `shared/redact.ts` has two profiles in one module. `redactSecretsInText` is the Bot profile the rest of the
+app uses; its output and rules are unchanged. `redactRecordText` (returns `{text, redactions}`) is the record profile. It
+is used by handoff, records, manifests, research output masking, compute logs and research error text. It is stricter
+(quoted values with spaces, short tokens, half-written keys) and uses `[redacted…]` markers. Both share the key prefixes
+and the held-secret scrubbers. `holdsUnterminatedPrivateKey` refuses a half-written key before a record is read.
 
 Fixed in this phase: a quoted value with spaces (`PASSWORD="a b"`) is masked whole (it was partly left visible); a
 half-written PRIVATE KEY block is refused by the records reader before masking runs.

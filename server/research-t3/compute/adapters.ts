@@ -2,15 +2,14 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import type { ComputeProvider, ComputeResource, Experiment } from "./schemas.ts";
-import { ResearchError } from "../errors.ts";
-import { scrub } from "../errors.ts";
+import { ResearchError, withoutSecretValues } from "../errors.ts";
+import { redactRecordText } from "../../../shared/redact.ts";
 
 const execFileAsync = promisify(execFile);
 const MAX_LOG_BYTES = 64 * 1024;
-const redactOutput = (text: string, secret?: string) => scrub(text, [secret])
-  .replace(/(api[_-]?key|token|password|secret)\s*[:=]\s*[^\s,;]+/giu, "$1=[redacted]")
-  .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b/gu, "[redacted]")
-  .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu, "[redacted private key]");
+/** Log text for the owner and the Bot: the known secret is removed, then every credential shape. Not cut to a message
+ * length, which `scrub` does; the caller keeps the last MAX_LOG_BYTES. */
+const redactOutput = (text: string, secret?: string) => redactRecordText(withoutSecretValues(text, [secret])).text;
 export type ComputeOperation = "describe_resource" | "create_instance" | "submit_job" | "get_status" | "fetch_logs" | "cancel_job" | "collect_artifacts" | "get_checkpoint" | "get_cost" | "terminate_instance" | "verify_billing_stopped";
 export interface AdapterCapabilities {
   provider: ComputeProvider;

@@ -19,7 +19,8 @@ Base: `de90cfb8e0` (Phase 5 validation, branch `feat/research-t3-phase5`, clean 
 | `cd1612d239` | Merge of UI |
 | `5d280d30a2` | Quoted-secret regression tests; refuse a half-written private key in the records reader |
 | `db12962d20` | Owner records routes, Bot-facing masking, stage-check markers |
-| (docs commit) | Phase 6 spec, validation, runbook, handoff updates |
+| `9bd1a45d88` | Phase 6 spec, validation, runbook, handoff updates |
+| (next commit after `9bd1a45d88`) | Cleanup before merge: one redaction module, companion guard for bound bots, compute log tail fix (section below) |
 
 Phase 6 sub-branches and their worktrees were removed after their merges were verified (`git branch --merged`).
 
@@ -136,25 +137,64 @@ Other files in that folder predate this check and were left alone.
 - Records and manifests for a real experiment: exercised with fixture records only.
 - Backup and restore against real data: exercised with fixtures and unit tests only.
 - Parent settings view: not rendered (see above).
+- The Companion guard in the team-setup approval and in undo: the helper and the routes are tested; the `index.ts` glue
+  that calls them was checked by typecheck and by reading only. No phone or fixture run approved or undid a setup.
+
+## Cleanup before merge
+
+Done on `feat/research-t3-phase6` after `9bd1a45d88`, before any merge. No merge, push, install, launchd change or
+development T3 contact.
+
+- **One redaction module.** `shared/redact.ts` holds two profiles. `redactSecretsInText` is the Bot profile, unchanged.
+  `redactRecordText` is the record profile: stricter, with `[redacted…]` markers and a count. It replaces the three
+  research copies (`handoff.ts` `SECRET_RULES`, `compute/adapters.ts`, `errors.ts`), and it covers handoff, records,
+  manifests, owner output masking, Bot-facing research results, compute logs and research error text. The unterminated
+  key check (`holdsUnterminatedPrivateKey`) moved there too. The two profiles keep separate rules on purpose.
+- **Compute log bug fixed.** `redactOutput` went through `scrub`, which cut its result to 600 characters, so an owner or
+  a Bot read only the first 600 characters of a log. The cut is removed; the last 64 KiB is kept as before. A regression
+  test checks that the end of a long log comes back, redacted.
+- **Companion guard for bound bots.** A paired phone asking to delete a bot that Research T3 is bound to gets 409 with
+  `code: "research_bound"` on three paths: `DELETE /api/bots/:id`, approving a team-setup deletion, and undoing a team
+  setup that created the bot. The Mac's owner is not affected. "Bound" means an enabled binding: `unbind` keeps the
+  record and disables it, so the check reads `enabled`, not the record.
+
+Results (targeted; the full suite was not run):
+
+| Check | Result |
+| --- | --- |
+| Research T3 directory, research routes, bot-delete, undo, bot-messages, setup-request, sharing, redaction and ratchet tests | 28 files, 358 passed |
+| New tests | redaction profile (hyphenated key, publishable prefix, held secret, unterminated key, Bot marker kept); guard helper; guard in the bot-delete route (phone refused, header-only phone refused, unbound phone allowed, Mac owner allowed, non-admin session refused first); guard reads `enabled` after unbind; undo route passes the companion flag; compute log tail |
+| typecheck, check:layers, i18n:check | exit 0 |
+| `pnpm lint` (whole repository) | exit 0 |
+| `build:server` | exit 0 |
+| Personal UI build (`VITE_OMB_PERSONAL=1 vite build`, output to scratchpad) | exit 0 |
+| File-size ratchet | `server/index.ts` 15,202 lines (was 15,197), ceiling 15,486; test passes |
 
 ## Remaining risks
 
-1. Two redaction implementations exist: `server/research-t3/handoff.ts` `redactSecrets` (used here) and
-   `shared/redact.ts` `redactSecretsInText` (used by the rest of the app). They have different rules. Unify them before
-   trusting either as the single guard.
+1. Redaction is pattern-based and still has two rule tables in one module. The Bot profile does not mask quoted values
+   with spaces or half-written keys; the record profile does. Making the Bot profile stricter would change Bot-facing
+   output and needs its own review.
 2. Masking is pattern-based. A credential in an unfamiliar shape, or one split across lines, can pass through. Treat
    masking as a reduction, not a guarantee.
 3. Manifests are mostly `unknown`. The experiment record holds no purpose, hypothesis, arguments or code commit, and the
    owner has no route to fill those fields yet.
 4. Restores do not resume work, but a restored `restoredHold` task has no UI marker. Owners must release it through the API.
-5. A paired phone can still delete a bound Bot (Phase 5 finding). Phase 6 did not change that.
+5. A paired phone is refused for a bound Bot on the three paths above. The Mac's owner can still delete a bound Bot, which
+   disables its binding. The check uses the same `fromPairedDevice` helper as the rest of the server, so a local process
+   that sets the companion header can pass it. It is a mistake guard, not a security boundary.
+6. Owner records routes resolve the workspace with `bindingFor`, which also returns a disabled binding. After an unbind,
+   the owner can still init and read that workspace through the records routes. They are owner-only, but this does not
+   match the handoff routes. Changing it to the `enabled` check is a one-line change with a test; it was not made in this
+   cleanup, which was limited to two points.
 6. The launchd path is unproven on this machine (see "Not verified" above). Its `Umask`, log location and load behavior
    are assumptions until the production smoke test.
 7. The staged build is signed with a local certificate. A distribution signature and notarization were not considered.
 
 ## Recommended next steps
 
-1. Review this branch and the runbook. Decide on the redaction unification before merging.
+1. Review the cleanup commit: the record profile rules, the compute log change, and the three companion guard paths. Then
+   decide the records workspace fix (risk 6) before merging.
 2. Build the Personal app from the reviewed commit, run `stage-check`, and keep the bundle for the rollback copy.
 3. With approval, run the launchd dry run again on the real home, then `install --yes`, then `health`.
 4. With approval, do the packaged-app smoke test, with the dev T3 untouched. Record what was observed.

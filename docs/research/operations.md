@@ -425,5 +425,9 @@ production steps; each one must be done and checked in order.
 The repository has no native iPhone or Android source (removed in `0d6708c56a`). Phase 6 did not change the Companion
 allowlist: research routes, including health, backups, restore and records, refuse paired-device requests with
 403 `owner_required`. A native client built later must not add research routes to its allowlist, and must keep its
-research surface at zero. This was checked by reading the code, not on a device. Phase 5 found that a paired phone can still
-delete a bound Bot; that is an open risk, not something Phase 6 fixed.
+research surface at zero. This was checked by reading the code, not on a device.
+
+A paired phone is refused (409, `code: "research_bound"`) when it asks to delete a bot that Research T3 is bound to. The
+three routes are `DELETE /api/bots/:id`, approving a team-setup deletion, and undoing a team setup that created the bot.
+The Mac's owner can still delete such a bot. Unbind it on the Mac first if a phone should not decide this. The check is
+a mistake guard, not a boundary against a local process that can forge the companion header.

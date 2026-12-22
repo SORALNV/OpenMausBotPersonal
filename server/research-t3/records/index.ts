@@ -1,13 +1,11 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { relative, sep } from "node:path";
-import { redactSecrets } from "../handoff.ts";
+import { holdsUnterminatedPrivateKey, redactRecordText } from "../../../shared/redact.ts";
 import { PROJECT_LAYOUT, type LayoutEntry } from "./layout.ts";
 import { PathRefused, resolveInside, resolveRoot, type PathRefusal } from "./paths.ts";
 
 export const MAX_SELECTION_BYTES = 1_000_000;
 export const MAX_SOURCE_FILE_BYTES = 2_000_000;
-/** A PRIVATE KEY BEGIN line with no END line anywhere after it. */
-const UNTERMINATED_PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*-----END [A-Z ]*PRIVATE KEY-----)/u;
 export const MAX_SELECTION_PATHS = 100;
 
 export interface IndexEntry {
@@ -83,11 +81,11 @@ function readRedacted(root: string, path: string): { text: string; redacted: boo
     if (info.size > MAX_SOURCE_FILE_BYTES) return "file_too_large";
     const source = readFileSync(fd, "utf8");
     if (source.includes("\0")) return "binary";
-    // A BEGIN line with no later END line is refused on the original text: redactSecrets masks such a tail,
+    // A BEGIN line with no later END line is refused on the original text: redaction masks such a tail,
     // so checking after masking would let a half-written key through as "redacted".
-    if (UNTERMINATED_PRIVATE_KEY.test(source)) return "incomplete_private_key";
+    if (holdsUnterminatedPrivateKey(source)) return "incomplete_private_key";
     // The whole file is masked before any cut, so a cut cannot split a secret out of its pattern.
-    const text = redactSecrets(source).text;
+    const text = redactRecordText(source).text;
     return { text, redacted: text !== source };
   } finally {
     closeSync(fd);

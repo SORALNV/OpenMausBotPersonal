@@ -32,7 +32,7 @@ The check is not atomic: a process that changes the tree between the check and t
 - `readSelection(root, { paths, maxBytes })` returns only the named files. A path must be one of the two files or a file under a standard folder. The path as asked and as resolved must both qualify.
 - Refused, with a reason: hidden names, hard links, non-files, NUL bytes (binary), files over 2 MB, a private key block with no end, paths past the first 100, and anything after the byte cap is used up.
 - `maxBytes` caps the total returned, at most 1,000,000. A file cut by the cap says `truncated`.
-- Each file is redacted whole, then cut, with the handoff redaction (`redactSecrets`). Redaction matches known shapes only; it is not a guarantee that a file holds no secret. A quoted value with spaces (`PASSWORD="a b"`) is masked whole; a probe found it was partly visible before commit `5d280d30a2`. Other unquoted shapes are still matched by their own rules, so a credential in an unfamiliar format is not caught.
+- Each file is redacted whole, then cut, with the record redaction (`redactRecordText` in `shared/redact.ts`). Redaction matches known shapes only; it is not a guarantee that a file holds no secret. A quoted value with spaces (`PASSWORD="a b"`) is masked whole; a probe found it was partly visible before commit `5d280d30a2`. Other unquoted shapes are still matched by their own rules, so a credential in an unfamiliar format is not caught.
 
 ## Manifest
 

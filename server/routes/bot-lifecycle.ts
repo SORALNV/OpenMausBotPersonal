@@ -1,5 +1,6 @@
 import type { ProviderRegistry } from "../harness/registry.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { companionDeletionRefusal } from "../research-t3/delete-guard.ts";
+import { fromPairedDevice, type RequestAuth } from "../request-auth.ts";
 import type { RoutineManager } from "../routines.ts";
 import type { BotRecord, GroupRecord, Store } from "../store.ts";
 import { PASS, type RouteHandler } from "./table.ts";
@@ -18,6 +19,8 @@ export interface BotLifecycleRouteDeps {
   /** Security: the route is client-scoped, so this is the gate. Why this session may not delete the bot; null when it
    * may. */
   deleteRefusal(auth: RequestAuth, botId: string): string | null;
+  /** Whether Research T3 is bound to this bot. A paired phone cannot delete a bound bot; the Mac's owner can. */
+  researchBound(botId: string): boolean;
 }
 
 export function createBotLifecycleRoutes(deps: BotLifecycleRouteDeps): RouteHandler {
@@ -61,6 +64,8 @@ export function createBotLifecycleRoutes(deps: BotLifecycleRouteDeps): RouteHand
     if (m && method === "DELETE") {
       const refused = deps.deleteRefusal(auth, m[1]!);
       if (refused) return json(res, 403, { error: refused });
+      const bound = companionDeletionRefusal({ companion: fromPairedDevice(req, auth), botId: m[1]!, bound: deps.researchBound });
+      if (bound) return json(res, 409, { error: bound, code: "research_bound" });
       const result = await deleteBotWithLifecycle(m[1]);
       return json(res, result.status, result.body);
     }

@@ -1,5 +1,5 @@
 import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { redactSecrets } from "../handoff.ts";
+import { redactRecordText } from "../../../shared/redact.ts";
 import { PathRefused, resolveInside, type PathRefusal } from "../records/paths.ts";
 import type { Manifest } from "./manifest.ts";
 import { renderMarkdown } from "./markdown.ts";
@@ -19,9 +19,9 @@ export type WriteManifestResult =
 export function redactManifest(manifest: Manifest): { manifest: Manifest; redactedCount: number } {
   let redactedCount = 0;
   const text = (value: string, label?: { name: string; joiner: string }): string => {
-    let clean = redactSecrets(value).text;
+    let clean = redactRecordText(value).text;
     if (clean.includes("PRIVATE KEY-----")) clean = "[redacted private key]";
-    if (clean === value && label && redactSecrets(`${label.name}${label.joiner}${value}`).text !== `${redactSecrets(label.name).text}${label.joiner}${value}`) clean = "[redacted]";
+    if (clean === value && label && redactRecordText(`${label.name}${label.joiner}${value}`).text !== `${redactRecordText(label.name).text}${label.joiner}${value}`) clean = "[redacted]";
     if (clean !== value) redactedCount += 1;
     return clean;
   };

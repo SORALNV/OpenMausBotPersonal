@@ -47,6 +47,8 @@ export interface ResearchT3Host {
   tick(): Promise<void>;
   /** Whether research_t3 is listed to this Bot in this conversation: the same on every turn of it. */
   listed(botId: string, threadId: string, automated?: boolean): boolean;
+  /** Whether Research T3 holds a binding for this bot. */
+  boundToResearch(botId: string): boolean;
   /** One research_t3 call. `scopeAllows` and `personTurn` are the server's own facts about the calling turn, never the model's. */
   internal(call: { botId: string; threadId: string; body: unknown; scopeAllows: () => boolean; personTurn: boolean; stillActive: () => void }): Promise<{ status: number; body: Record<string, unknown> }>;
 }
@@ -144,6 +146,7 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   return {
     service,
     compute,
+    boundToResearch: (botId) => service.bindingFor(botId)?.enabled === true,
     route: composeRoutes(createResearchT3Routes({ service, compute, recovery: {
       researchStatus: () => store.status(),
       computeStatus: () => computeStore.status(),
