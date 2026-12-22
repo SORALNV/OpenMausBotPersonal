@@ -8,6 +8,8 @@ import { MAIN_THREAD_ENV } from "./agents-main-thread-gate.ts";
 export interface CatalogProfile {
   /** The owner enabled a native harness delegation tool; this does not select the Bot's model. */
   nativeConnect?: boolean;
+  /** This Bot has an enabled research T3 binding and this is its own conversation: research_t3 is mounted. */
+  researchT3?: boolean;
   skillAuthoring: boolean;
   /** Skill Burgers are on here: run_workflow and workflow_edit are mounted. Absent means on. */
   skillBurger?: boolean;
@@ -60,6 +62,7 @@ export interface CatalogProfile {
 export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
   return {
     ...(env.OMB_NATIVE_CONNECT === "1" ? { nativeConnect: true } : {}),
+    ...(env.OMB_RESEARCH_T3 === "1" ? { researchT3: true } : {}),
     skillAuthoring: env.OMB_SKILL_AUTHORING_ENABLED === "1",
     skillBurger: env.OMB_SKILL_BURGER !== "0",
     sharedComputers: env.OMB_SHARED_COMPUTERS_ENABLED === "1",

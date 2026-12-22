@@ -29,6 +29,7 @@ describe("the bot panel's page registry", () => {
     ["voice", { tab: "details", page: "settings", anchor: "model", popup: "voice" }], ["visibility", { tab: "details", page: "settings", anchor: "approval", popup: "access" }],
     ["history", { tab: "details" }], ["usage", { tab: "details" }], ["slack", { tab: "details", page: "settings", anchor: "manage", popup: "connect" }],
     ["vault", { tab: "details", page: "settings", anchor: "computer", popup: "vault" }],
+    ["researchT3", { tab: "details", page: "settings", anchor: "computer", popup: "research-t3" }],
   ] as const)("sends a %s link to %o", (section, target) => {
     expect(sectionTarget(section)).toEqual(target);
   });

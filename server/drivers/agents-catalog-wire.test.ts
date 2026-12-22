@@ -78,6 +78,7 @@ function profiles(): Record<string, Profile> {
   // A bot whose person turned groups off; the fullest profile has every group on.
   all["default+tools-off"] = { env: { ...all.default!.env, OMB_TOOLS_OFF: "pages,meetings" } };
   all["default+native-connect"] = { env: { ...all.default!.env, OMB_NATIVE_CONNECT: "1" } };
+  all["default+research-t3"] = { env: { ...all.default!.env, OMB_RESEARCH_T3: "1" } };
   // A server whose teammateSkills is "off": a Chief keeps its tools but skill_manage loses the teammates action.
   all["skills+teammates-off"] = { env: { ...all.skills!.env, OMB_TEAMMATE_SKILLS: "0" } };
   return all;
@@ -139,6 +140,7 @@ const BUDGET_BASELINE: Record<string, number> = {
   "skills+shared+voice+x+team+images+hosting+video": 87681,
   "default+video": 71480,
   "default+native-connect": 70787,
+  "default+research-t3": 71710,
 };
 
 const RPC_PREFIX = '{"jsonrpc":"2.0","id":1,"result":';
@@ -231,6 +233,14 @@ describe("agents proxy tools/list golden", () => {
     }
   });
 
+  it("adds only research_t3 for a Bot with a research binding, and leaves an unbound Bot's list as it was", () => {
+    const ordinary = toolsOf(wires.default!);
+    const research = toolsOf(wires["default+research-t3"]!);
+    expect(research.filter(tool => tool.name !== "research_t3")).toEqual(ordinary);
+    expect(research.filter(tool => tool.name === "research_t3")).toHaveLength(1);
+    expect(ordinary.some(tool => tool.name === "research_t3")).toBe(false);
+  });
+
   it("every profile matches its pinned tool names, byte count and sha256", () => {
     expect(manifestOf(wires)).toEqual(readJson(manifestPath));
   });
@@ -253,6 +263,7 @@ describe("agents proxy tools/list golden", () => {
         if (profile.env.OMB_CHIEF_OF_STAFF === "0" && (CHIEF_TARGET_TOOLS.includes(tool.name) || tool.name === "skill_manage")) continue;
         if (profile.env.OMB_MAUSBOT === "1" && MAUSBOT_TOOLS.includes(tool.name)) continue;
         if (profile.env.OMB_NATIVE_CONNECT === "1" && tool.name === "native_connect") continue;
+        if (profile.env.OMB_RESEARCH_T3 === "1" && tool.name === "research_t3") continue;
         if (profile.env.OMB_TEAMMATE_SKILLS === "0" && tool.name === "skill_manage") continue;
         if (profile.env.OMB_TEAM_BOARD === "1" && BOARD_TOOLS.includes(tool.name)) continue;
         if (profile.env.OMB_ROOM === "1" && ROOM_ONLY_TOOLS.includes(tool.name)) continue;

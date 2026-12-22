@@ -32,6 +32,7 @@ function fixture(t, saved, { advertise = true } = {}) {
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     localOnly: (_name, handler) => handler,
     companionE2E: null,
+    desktopShutdownStarted: false,
     companionDesiredThisLaunch: false,
     companionLaunchGeneration: 0,
     advertisementTransition: Promise.resolve(),

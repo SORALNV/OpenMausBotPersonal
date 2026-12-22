@@ -79,6 +79,7 @@ function profiles(): Record<string, Record<string, string>> {
   all["default+room+board"] = { ...all["default+room"]!, OMB_TEAM_PEOPLE: "1", OMB_TEAM_BOARD: "1" };
   all["default+tools-off"] = { ...all.default!, OMB_TOOLS_OFF: "pages,meetings" };
   all["default+native-connect"] = { ...all.default!, OMB_NATIVE_CONNECT: "1" };
+  all["default+research-t3"] = { ...all.default!, OMB_RESEARCH_T3: "1" };
   all["skills+teammates-off"] = { ...all.skills!, OMB_TEAMMATE_SKILLS: "0" };
   return all;
 }
@@ -131,6 +132,7 @@ const BUDGET_BASELINE: Record<string, number> = {
   "default+room+board": 17702,
   "skills+teammates-off": 22651,
   "default+native-connect": 18995,
+  "default+research-t3": 18992,
 };
 
 type RpcAnswer = { id: number; result?: { tools?: unknown[]; content?: Array<{ text: string }>; isError?: boolean }; error?: { code: number; message: string } };

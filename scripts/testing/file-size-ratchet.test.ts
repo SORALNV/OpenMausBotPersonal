@@ -27,6 +27,8 @@ const LINES: Record<string, number> = {
   "server/drivers/acp/core.ts": 1657,
   "src/components/RoutineCalendarPage.tsx": 1622,
   "server/routines.ts": 1547,
+  // Phase 1–5 research service (binding, task ledger, switch and handoff in one owner); split when the storage work lands.
+  "server/research-t3/service.ts": 1055,
   "server/routine-requests.ts": 1468,
   "src/components/LocalComputerSection.tsx": 1437,
   "scripts/mcp-server.ts": 1411,

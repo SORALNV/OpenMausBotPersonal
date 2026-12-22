@@ -197,6 +197,10 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     const { ok, body } = await apiResponse("/api/internal/native-connect", { method: "POST", body: JSON.stringify(args) });
     return { text: JSON.stringify(body), ...(!ok ? { isError: true } : {}) };
   }
+  if (name === "research_t3") {
+    const { ok, body } = await apiResponse("/api/internal/research-t3", { method: "POST", body: JSON.stringify(args) });
+    return { text: JSON.stringify(body), ...(!ok ? { isError: true } : {}) };
+  }
   if (name === "vm_exec") {
     const { ok, body } = await apiResponse("/api/internal/vm-exec", {
       method: "POST",

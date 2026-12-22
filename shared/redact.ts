@@ -174,6 +174,52 @@ export function redactSecretsInText(text: string, botId?: string): string {
   return out;
 }
 
+// The record profile is what a research record, handoff, manifest or research result keeps. It is stricter than
+// redactSecretsInText where people and models read the text: a quoted value with spaces, a short token, a half-written
+// private key. Its markers say what was masked, not how long it was. The Bot profile above is unchanged; the two share
+// the key prefixes and the held-secret scrubbers.
+
+const RECORD_PRIVATE_KEY = "[redacted private key]";
+const RECORD_PEM_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu;
+/** A block cut off by a length limit has no END line. */
+const RECORD_PEM_TAIL = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/gu;
+const RECORD_BEGIN_WITHOUT_END = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*-----END [A-Z ]*PRIVATE KEY-----)/u;
+
+/** A BEGIN line with no later END line. Refused rather than masked: a half-written key is not a redacted one. */
+export function holdsUnterminatedPrivateKey(text: string): boolean {
+  return RECORD_BEGIN_WITHOUT_END.test(text);
+}
+
+type RecordRule = readonly [RegExp, (match: string, ...groups: string[]) => string];
+
+const RECORD_RULES: ReadonlyArray<RecordRule> = [
+  [RECORD_PEM_BLOCK, () => RECORD_PRIVATE_KEY],
+  [RECORD_PEM_TAIL, () => RECORD_PRIVATE_KEY],
+  [/\bBearer\s+[^\s"'<>]+/giu, () => "Bearer [redacted]"],
+  [/\b(OPENAI_API_KEY|ANTHROPIC_API_KEY|API[_-]?KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|SECRET)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, (_m, name) => `${name}=[redacted]`],
+  [/\b([A-Z_][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, (_m, name) => `${name}=[redacted]`],
+  [/(--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|client[-_]?secret|password|passwd|passphrase|secret|token)(?:=\s*|\s+))[^\s]+/giu, (_m, flag) => `${flag}[redacted]`],
+  ...KEY_PREFIXES.map((pattern): RecordRule => [pattern, () => "[redacted secret]"]),
+  [/\bpk-[A-Za-z0-9_-]{16,}\b/gu, () => "[redacted secret]"],
+  [/\beyJ[\w-]{10,}\.[\w.-]{10,}\b/gu, () => "[redacted token]"],
+  [/([?&](?:token|key|secret|code|client_secret)=)[^&\s]+/giu, (_m, lead) => `${lead}[redacted]`],
+];
+
+/** Masks credential-shaped text for a record, handoff, manifest or research result, and counts what it masked. Text with
+ * nothing to mask comes back unchanged. */
+export function redactRecordText(text: string): { text: string; redactions: number } {
+  const held = scrubHeldSecrets(text);
+  let out = held, redactions = held === text ? 0 : 1;
+  for (const [pattern, replace] of RECORD_RULES) {
+    out = out.replace(pattern, (match: string, ...args: unknown[]) => {
+      const replaced = replace(match, ...args.slice(0, -2).map(String));
+      if (replaced !== match) redactions += 1;
+      return replaced;
+    });
+  }
+  return { text: out, redactions };
+}
+
 /** Security invariant: a sentence's params are scrubbed like the English they fill, so a secret survives in neither. */
 export function redactParams<T extends Record<string, string | number>>(params: T, botId?: string): T {
   return Object.fromEntries(Object.entries(params).map(([name, value]) => [name, typeof value === "string" ? redactSecretsInText(value, botId) : value])) as T;

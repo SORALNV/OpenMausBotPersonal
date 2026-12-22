@@ -155,6 +155,7 @@ const { Card, CardLabel, ListHeading, NavRow, PageHeader, PageIntro, SettingsGro
 const { BackupAis } = await import("./bot-panel/BackupAis");
 const { DefaultBotHideNavRow } = await import("./DefaultBotControls");
 const { VisibilitySection } = await import("./bot-settings/VisibilitySection");
+const { ResearchT3Section } = await import("./bot-settings/ResearchT3Section");
 const { PanelMoreMenu } = await import("./ChatMoreMenu");
 const { SoulField } = await import("./SoulField");
 const { LocalComputerAutoWarning } = await import("./LocalComputerAutoWarning");
@@ -1113,6 +1114,28 @@ describe("the Bot settings page", () => {
     fixture.storeState = { ...fixture.storeState, config: {} };
     fixture.ownerOrAdmin = false;
     expect(visibility()).toBe(false);
+  });
+
+  it("offers Research T3 only to the owner of a Personal build, as a row that opens its own pop-up", () => {
+    const row = () => has(settingsPage(makeBot()), "data-panel-row", "research-t3");
+    fixture.ownerOrAdmin = true;
+    expect(row()).toBe(false);
+    vi.stubEnv("VITE_OMB_PERSONAL", "1");
+    try {
+      expect(row()).toBe(true);
+      click(find(settingsPage(makeBot()), "data-panel-row", "research-t3"));
+      expect(onPopup).toHaveBeenLastCalledWith("research-t3");
+      openPopup = "research-t3";
+      const rendered = settingsPage(makeBot());
+      expect(popupOf(rendered)!.title).toBe("Research T3");
+      expect(ofType(rendered, ResearchT3Section)).toBeDefined();
+      fixture.ownerOrAdmin = false;
+      expect(row()).toBe(false);
+      fixture.ownerOrAdmin = null;
+      expect(row()).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("links to the bot's own Slack app once it has one, in the Connect pop-up under Manage bot", () => {

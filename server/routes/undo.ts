@@ -1,11 +1,12 @@
 // POST /api/threads/:id/undo, body { requestId }: authorized exactly like answering that card in that thread.
 import type { ServerResponse } from "node:http";
-import type { RequestAuth } from "../request-auth.ts";
+import { fromPairedDevice, type RequestAuth } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface UndoRouteDeps {
   refusal(auth: RequestAuth, threadId: string, requestId: string): string | null;
-  undo(auth: RequestAuth, res: ServerResponse, threadId: string, requestId: string): void | Promise<void>;
+  /** `companion`: the request came from a paired phone, which may not undo the creation of a bot bound to Research T3. */
+  undo(auth: RequestAuth, res: ServerResponse, threadId: string, requestId: string, companion: boolean): void | Promise<void>;
 }
 
 export function createUndoRoutes(deps: UndoRouteDeps): RouteHandler {
@@ -18,6 +19,6 @@ export function createUndoRoutes(deps: UndoRouteDeps): RouteHandler {
     if (!requestId) return json(res, 400, { error: "requestId is required" });
     const refusal = deps.refusal(auth, threadId, requestId);
     if (refusal) return json(res, 403, { error: refusal });
-    await deps.undo(auth, res, threadId, requestId);
+    await deps.undo(auth, res, threadId, requestId, fromPairedDevice(req, auth));
   };
 }
