@@ -1,6 +1,6 @@
-# Research T3 Phase 3 — settings UI handoff
+# Research T3 Phase 4 — settings UI handoff
 
-Current implementation on `feat/research-t3-phase3`, based on `feat/research-t3-phase2`. This retains the Phase 1/2 settings surface and adds provider/model capability discovery, owner-managed switching policy, model switching and portable handoff controls.
+Current implementation on `feat/research-t3-phase4`, based on `feat/research-t3-phase3`. This retains the Phase 1–3 settings surface and adds the minimal compute policy/resource-state panel. See [`phase4-spec.md`](phase4-spec.md) for API and safety contracts.
 
 ## Location and access gates
 
@@ -19,6 +19,8 @@ Current implementation on `feat/research-t3-phase3`, based on `feat/research-t3-
 - **Release OpenMausBot tracking:** owner confirmation then POST `.../:taskId/release-tracking`; clears the stored retry payload, leaves status `unknown`, and explicitly says T3 is not stopped.
 
 Task controls do not offer an unqualified stop/release shortcut. T3 interruption is a separate operation and never runs as a side effect of tracking release.
+
+**Compute policy panel:** it is shown only when this Bot has an enabled Research T3 binding in the connected Environment. The owner sees sanitized registered resource names/provider/state and whether credentials are configured; no API key or SSH filesystem path is returned. The owner selects allowed resources and sets Bot job-submission permission, explicit paid-provisioning policy, optional budget-based cancellation, budget period, per-job ceiling, TTL, concurrency/instance limits and stall-warning threshold. Profile and credential registration, single-instance charge confirmation, termination, billing verification and untracking are owner API operations rather than Bot controls in this panel. The Bot cannot create an instance or change these settings.
 
 Follow-up operations are listed beneath their task with their status and bounded error, if any. An `unknown` or `pending-send` operation offers:
 
@@ -44,4 +46,4 @@ Strings are in `src/locales/en.json` with the safety, sync and operation labels 
 
 ## UI test coverage
 
-`src/components/bot-settings/ResearchT3Section.dom.test.ts` exercises Personal/owner gating, connection facts and failures, OAuth setting saves, capability display, model-policy editing, project binding/unbinding, per-Bot runtime mode change, owner task switching, task/operation reconcile-retry-release actions, and the rule that unknown work cannot be bypassed by reconnecting. The earlier Personal browser fixture is recorded in [phase1-final-validation.md](phase1-final-validation.md); Phase 2 and Phase 3 display results are recorded in [phase2-validation.md](phase2-validation.md) and [phase3-validation.md](phase3-validation.md).
+`src/components/bot-settings/ResearchT3Section.dom.test.ts` exercises Personal/owner gating, connection facts and failures, capability/model policy, project binding/unbinding, task switching/recovery, compute panel gating, policy save and API error display. Compute controls use a single-column grid and wrapped resource labels at 420px. The Phase 4 fixture result is in [phase4-validation.md](phase4-validation.md); earlier checks are in [phase1-final-validation.md](phase1-final-validation.md), [phase2-validation.md](phase2-validation.md) and [phase3-validation.md](phase3-validation.md).

@@ -52,8 +52,8 @@ const capabilities = { environmentId: ENV, fetchedAt: 1, complete: false, provid
   { providerInstanceId: "claudeAgent", displayName: "Claude", driverKind: "claudeAgent", constraints: [], models: [{ id: "claude-test", options: [{ id: "effort", values: ["low", "medium", "high"], default: "medium" }] }], omittedModels: 0, available: true, availability: "available" },
   { providerInstanceId: "opencode", displayName: "OpenCode", driverKind: "opencode", constraints: ["Provider instance is disabled."], models: [], omittedModels: 0, available: false, availability: "unavailable" },
 ] };
-function server(state: { snap?: unknown; bound?: unknown; list?: unknown; tasks?: unknown } = {}, over: (call: Call) => unknown | undefined = () => undefined) {
-  const live = { snap: state.snap ?? snapshot(), bound: state.bound ?? null, list: state.list ?? projects, tasks: state.tasks ?? [] };
+function server(state: { snap?: unknown; bound?: unknown; list?: unknown; tasks?: unknown; computePolicy?: unknown; computeResources?: unknown } = {}, over: (call: Call) => unknown | undefined = () => undefined) {
+  const live = { snap: state.snap ?? snapshot(), bound: state.bound ?? null, list: state.list ?? projects, tasks: state.tasks ?? [], computePolicy: state.computePolicy ?? null, computeResources: state.computeResources ?? [] as unknown[] };
   fx.handle = (call) => {
     const special = over(call);
     if (special !== undefined) { if (special instanceof Error) throw special; return special; }
@@ -62,6 +62,8 @@ function server(state: { snap?: unknown; bound?: unknown; list?: unknown; tasks?
     if (path === "/api/research-t3/projects") return { projects: live.list };
     if (path === "/api/bots/scout/research-binding" && method === "GET") return { binding: live.bound };
     if (path === "/api/bots/scout/research-tasks" && method === "GET") return { tasks: live.tasks };
+    if (path === "/api/bots/scout/research-compute-policy" && method === "GET") return { policy: live.computePolicy, resources: live.computeResources };
+    if (path === "/api/bots/scout/research-compute-policy" && method === "PUT") { live.computePolicy = body ?? null; return { policy: live.computePolicy }; }
     if (path.startsWith("/api/research-t3/capabilities")) return capabilities;
     if (/^\/api\/research-t3\/tasks\/rt_[0-9a-f]{16}\/switch$/u.test(path) && method === "POST") return { taskId: path.split("/")[4], ...body };
     if (/^\/api\/research-t3\/tasks\/rt_[0-9a-f]{16}\/handoff$/u.test(path) && method === "GET") return { markdown: "# Handoff fixture" };
@@ -382,6 +384,45 @@ describe("manual owner switching", () => {
     expect(selects).toHaveLength(2);
     expect(selects[1]!.value).toBe("handoff");
     expect((selects[1]!.querySelector('option[value="same-thread"]') as HTMLOptionElement | null)?.disabled).toBe(true);
+  });
+});
+
+describe("compute settings", () => {
+  it("shows compute controls only for an enabled binding, saves policy and keeps a narrow one-column layout", async () => {
+    const resource = { id: "cr_0123456789abcdef", name: "Research SSH", provider: "ssh", enabled: true, instanceState: "not-applicable", billingStop: "not-applicable", hourlyRateUsd: 0.2, ancillaryReserveUsd: 0.1, maxJobUsd: 5, credentialConfigured: true };
+    const policy = { botId: "scout", environmentId: ENV, projectId: "project-gamma-0003", allowedResourceIds: [], allowBotSubmit: false, allowPaidProvisioning: false,
+      autoStopOnBudget: false, stallAfterMinutes: 90, periodDays: 14, periodBudgetUsd: 100, maxJobUsd: 10, maxRuntimeSeconds: 3600, maxConcurrentJobs: 2, maxInstances: 1 };
+    server({ bound: binding(), computePolicy: policy, computeResources: [resource] });
+    host.style.width = "420px";
+    await render();
+    await settle();
+    const panel = host.querySelector<HTMLElement>("[data-research-compute]")!;
+    expect(panel).not.toBeNull();
+    expect(panel.textContent).toContain("Research SSH · ssh");
+    expect(panel.textContent).toContain("credential set");
+    expect(panel.textContent).not.toContain("fixture-token");
+    expect(panel.className).toContain("min-w-0");
+    expect(panel.querySelector(".grid")?.className).toContain("grid-cols-1");
+    const resourceCheckbox = panel.querySelector<HTMLInputElement>(`[data-research-compute-resource="${resource.id}"] input`)!;
+    await act(async () => { resourceCheckbox.click(); });
+    await press("Save compute policy");
+    expect(sent("PUT", "/api/bots/scout/research-compute-policy")[0]?.body).toMatchObject({ botId: "scout", projectId: "project-gamma-0003", allowedResourceIds: [resource.id] });
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain("Compute policy saved.");
+    act(() => root.unmount());
+    root = createRoot(host);
+    server();
+    await render();
+    await settle();
+    expect(host.querySelector("[data-research-compute]")).toBeNull();
+  });
+
+  it("shows an owner API error without replacing the Research T3 settings", async () => {
+    server({ bound: binding() }, (call) => call.path === "/api/bots/scout/research-compute-policy" ? refuse(502, "compute_unreachable", "Provider settings unavailable.") : undefined);
+    await render();
+    await settle();
+    expect(host.querySelector("[data-research-compute]")).not.toBeNull();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Provider settings unavailable.");
+    expect(host.querySelector("[data-research-t3]")).not.toBeNull();
   });
 });
 

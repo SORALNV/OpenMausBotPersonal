@@ -9,6 +9,8 @@ import { HandoffStore } from "./handoff.ts";
 import type { RunCli } from "./oauth-setup.ts";
 import { ResearchT3Service, toolArgsSchema } from "./service.ts";
 import { ResearchT3Store } from "./store.ts";
+import { ComputeStore } from "./compute/store.ts";
+import { ComputeService, type ComputeServiceDeps, type ExperimentEvent } from "./compute/service.ts";
 
 export { RESEARCH_T3_PROMPT } from "../drivers/agents-research-t3-tool.ts";
 
@@ -23,10 +25,12 @@ export interface ResearchT3HostDeps {
   home?: string;
   path?: string;
   timeouts?: { call?: number; launch?: number };
+  computeAdapter?: ComputeServiceDeps["adapter"];
 }
 
 export interface ResearchT3Host {
   service: ResearchT3Service;
+  compute: ComputeService;
   route: RouteHandler;
   start(): void;
   close(): void;
@@ -38,6 +42,7 @@ export interface ResearchT3Host {
 
 export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   const store = new ResearchT3Store(deps.directory, deps.now);
+  const computeStore = new ComputeStore(deps.directory, deps.now);
   const connector = new ResearchConnector({ store, ...(deps.fetch ? { fetch: deps.fetch } : {}), ...(deps.now ? { now: deps.now } : {}), ...(deps.timeouts ? { timeouts: deps.timeouts } : {}) });
   let service!: ResearchT3Service;
   const deliverTaskEvent = (event: Parameters<NonNullable<ConstructorParameters<typeof ResearchT3Service>[0]["onTaskEvent"]>>[0]): boolean => {
@@ -68,6 +73,30 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   };
   service = new ResearchT3Service({ store, connector, handoffs: new HandoffStore(deps.directory), dataDir: deps.dataDir, botExists: (botId) => Boolean(deps.store.bot(botId)), onTaskEvent: deliverTaskEvent,
     ...(deps.fetch ? { fetch: deps.fetch } : {}), ...(deps.now ? { now: deps.now } : {}), ...(deps.runCli ? { runCli: deps.runCli } : {}), ...(deps.home ? { home: deps.home } : {}), ...(deps.path ? { path: deps.path } : {}) });
+  const deliverExperimentEvent = (event: ExperimentEvent): boolean => {
+    const bot = deps.store.bot(event.botId);
+    const binding = service.bindingFor(event.botId);
+    const experiment = computeStore.experiment(event.experimentId);
+    const resource = experiment ? computeStore.resource(experiment.resourceId) : undefined;
+    if (!bot?.threadId || deps.store.groupByThread(bot.threadId) || !binding?.enabled || !experiment || !resource
+      || experiment.botId !== event.botId || experiment.environmentId !== binding.environmentId || experiment.projectId !== binding.projectId
+      || resource.botId !== event.botId || resource.environmentId !== binding.environmentId || resource.projectId !== binding.projectId || experiment.trackingReleasedAt) return false;
+    const threadId = bot.threadId;
+    const marker = `<!-- research-compute-event:${event.eventKey.replace(/[^\w:.-]/gu, "_")} -->`;
+    if (deps.store.messagesFor(threadId).some((message) => message.kind === "text" && message.text?.includes(marker))) return true;
+    const language = conversationLanguage(threadId);
+    const noticeKey = event.kind === "completed" ? "server.notify.done" : "server.notify.incident";
+    const lines = [marker, serverLine(language, noticeKey, { who: bot.name }), serverLine(language, "server.researchCompute.event", {
+      experimentId: event.experimentId, title: event.title, provider: event.provider, status: event.status,
+    })];
+    lines.push(serverLine(language, event.kind === "completed" ? "server.researchCompute.completedNext" : "server.researchCompute.inspectNext"));
+    if (event.detail) lines.push(serverLine(language, "server.researchCompute.detail", { detail: event.detail }));
+    deps.store.appendMessage(threadId, { role: "bot", kind: "text", text: lines.join("\n\n") });
+    deps.store.patchTask(event.botId, threadId, { unread: true });
+    return true;
+  };
+  const compute = new ComputeService({ store: computeStore, research: service, botExists: (botId) => Boolean(deps.store.bot(botId)), onEvent: deliverExperimentEvent,
+    ...(deps.now ? { now: deps.now } : {}), ...(deps.computeAdapter ? { adapter: deps.computeAdapter } : {}) });
   deps.store.onChange((change) => { if (change.type === "bot.deleted") service.botDeleted(change.botId); });
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -75,7 +104,7 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   const schedule = () => {
     if (closed) return;
     timer = setTimeout(() => {
-      void service.syncTrackedTasks(4).catch(() => undefined).finally(schedule);
+      void Promise.allSettled([service.syncTrackedTasks(4), compute.reconcileTracked(8)]).finally(schedule);
       timer?.unref?.();
     }, 15_000);
     timer.unref?.();
@@ -91,7 +120,8 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
 
   return {
     service,
-    route: createResearchT3Routes({ service }),
+    compute,
+    route: createResearchT3Routes({ service, compute }),
     start() { if (!timer && !closed) schedule(); },
     close() { closed = true; if (timer) clearTimeout(timer); timer = undefined; },
     listed: (botId, threadId, automated = false) => !automated && service.hasActiveBinding(botId) && ownConversation(botId, threadId),
@@ -102,11 +132,18 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
       const parsed = toolArgsSchema.safeParse(call.body);
       if (!parsed.success) return refuse(400, `research_t3 was not run: ${parsed.error.issues.slice(0, 3).map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ")}.`, "invalid_request");
       try {
-        return { status: 200, body: { ok: true, ...(await service.call(call.botId, parsed.data, call.stillActive) as Record<string, unknown>) } };
+        const action = parsed.data.action;
+        const result = ["list_compute_resources", "list_experiments", "submit_experiment", "get_experiment_status", "read_experiment_logs", "get_experiment_cost", "cancel_experiment"].includes(action)
+          ? await compute.call(call.botId, parsed.data, call.stillActive)
+          : await service.call(call.botId, parsed.data, call.stillActive);
+        return { status: 200, body: { ok: true, ...(result as Record<string, unknown>) } };
       } catch (error) {
         if (isResearchError(error)) {
+          const computeAction = ["list_compute_resources", "list_experiments", "submit_experiment", "get_experiment_status", "read_experiment_logs", "get_experiment_cost", "cancel_experiment"].includes(parsed.data.action);
           return refuse(error.status === 404 ? 409 : error.status, error.message, error.code,
-            error.outcomeUnknown ? { outcomeUnknown: true, note: "The request may have reached the research T3 and been acted on. Do not repeat it; call get_task_status to find out." } : {});
+            error.outcomeUnknown ? { outcomeUnknown: true, note: computeAction
+              ? "The external compute request may have been accepted. Do not submit it with a new clientRequestId; call get_experiment_status to reconcile the saved experiment."
+              : "The request may have reached the research T3 and been acted on. Do not repeat it; call get_task_status to find out." } : {});
         }
         if ((error as { status?: number } | null)?.status === 401) throw error;
         return refuse(502, "The research T3 request failed.", "t3_error");

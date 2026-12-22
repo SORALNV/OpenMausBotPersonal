@@ -51,6 +51,8 @@ interface Project { id: string; title: string; archived: boolean; boundBotId: st
 interface Draft { baseUrl: string; oauthAccess: OAuthAccessLevel; instanceId: string; model: string }
 interface OwnerTaskOperation { operationId: string; status: string; retryable: boolean; trackingReleased: boolean; error?: string }
 interface OwnerTask { taskId: string; title: string; projectId: string; status: string; t3Status?: string; providerInstanceId?: string; model?: string; modelSelection?: ModelSelection; failureKind?: string; handoffId?: string; handoffFromTaskId?: string; handoffToTaskIds?: string[]; connectionState?: string; lastSyncAt?: string; hasThread: boolean; retryable: boolean; trackingReleased: boolean; error?: string; operations?: OwnerTaskOperation[] }
+interface ComputeResourceSummary { id: string; name: string; provider: string; enabled: boolean; instanceState: string; billingStop: string; hourlyRateUsd: number | null; ancillaryReserveUsd: number; maxJobUsd: number | null; credentialConfigured: boolean }
+interface ComputePolicy { botId: string; environmentId: string; projectId: string; allowedResourceIds: string[]; allowBotSubmit: boolean; allowPaidProvisioning: boolean; autoStopOnBudget: boolean; stallAfterMinutes: number; periodDays: number; periodBudgetUsd: number | null; maxJobUsd: number | null; maxRuntimeSeconds: number; maxConcurrentJobs: number; maxInstances: number }
 /** What the owner is asked to confirm before connect or disconnect goes ahead; each flag is sent back as the server names it. */
 interface Confirm { action: "connect" | "disconnect"; environment: boolean }
 
@@ -756,6 +758,69 @@ function ResearchT3({ botId }: { botId: string }) {
         )}
         {taskError && <Notice tone="error">{taskError}</Notice>}
       </section>
+      {current?.enabled && link?.environmentId && <ComputeSettingsPanel botId={botId} environmentId={link.environmentId} projectId={current.projectId} />}
     </div>
   );
+}
+
+function ComputeSettingsPanel({ botId, environmentId, projectId }: { botId: string; environmentId: string; projectId: string }) {
+  const [resources, setResources] = useState<ComputeResourceSummary[]>([]);
+  const [policy, setPolicy] = useState<ComputePolicy | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    void api<{ policy: ComputePolicy | null; resources: ComputeResourceSummary[] }>(`/api/bots/${botId}/research-compute-policy`).then((answer) => {
+      if (!alive.current) return;
+      const current = answer.policy;
+      setResources(answer.resources);
+      setPolicy(current ?? { botId, environmentId, projectId, allowedResourceIds: [], allowBotSubmit: false, allowPaidProvisioning: false, autoStopOnBudget: false,
+        stallAfterMinutes: 120, periodDays: 30, periodBudgetUsd: null, maxJobUsd: null, maxRuntimeSeconds: 86_400, maxConcurrentJobs: 1, maxInstances: 0 });
+    }).catch((cause: unknown) => { if (alive.current) setError(cause instanceof Error ? cause.message : t("researchT3.compute.genericError")); })
+      .finally(() => { if (alive.current) setLoading(false); });
+    return () => { alive.current = false; };
+  }, [botId, environmentId, projectId]);
+  const update = (patch: Partial<ComputePolicy>) => setPolicy((value) => value ? { ...value, ...patch } : value);
+  const save = async () => {
+    if (!policy) return;
+    setBusy(true); setError(null); setStatus(null);
+    try {
+      const answer = await api<{ policy: ComputePolicy }>(`/api/bots/${botId}/research-compute-policy`, { method: "PUT", body: JSON.stringify(policy) });
+      if (alive.current) { setPolicy(answer.policy); setStatus(t("researchT3.compute.saved")); }
+    } catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : t("researchT3.compute.genericError")); }
+    finally { if (alive.current) setBusy(false); }
+  };
+  return <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-hairline/40 bg-card p-4" data-research-compute>
+    <Heading>{t("researchT3.compute.title")}</Heading>
+    <p className="text-[12px] leading-relaxed text-ink-secondary">{t("researchT3.compute.hint")}</p>
+    {loading ? <p className="text-[13px] text-ink-secondary">{t("researchT3.loading")}</p> : policy ? <>
+      {resources.length === 0 ? <p className="text-[13px] text-ink-secondary">{t("researchT3.compute.emptyResources")}</p> : <div className="flex min-w-0 flex-col gap-2">
+        {resources.map((resource) => <label key={resource.id} className="flex min-w-0 items-start gap-2 rounded-md bg-muted/30 p-2 text-[12px]" data-research-compute-resource={resource.id}>
+          <input type="checkbox" className="mt-0.5 shrink-0" checked={policy.allowedResourceIds.includes(resource.id)} disabled={busy || !resource.enabled}
+            onChange={(event) => update({ allowedResourceIds: event.target.checked ? [...policy.allowedResourceIds, resource.id] : policy.allowedResourceIds.filter((id) => id !== resource.id) })} />
+          <span className="min-w-0 flex-1 break-all text-ink">{resource.name} · {resource.provider} · {resource.instanceState} · {resource.credentialConfigured ? t("researchT3.compute.credentialReady") : t("researchT3.compute.credentialMissing")}</span>
+        </label>)}
+      </div>}
+      <label className="flex items-start gap-2 text-[13px] text-ink"><input type="checkbox" className="mt-0.5" checked={policy.allowBotSubmit} disabled={busy || policy.allowedResourceIds.length === 0} onChange={(event) => update({ allowBotSubmit: event.target.checked })} /><span>{t("researchT3.compute.allowBotSubmit")}</span></label>
+      <label className="flex items-start gap-2 text-[13px] text-ink"><input type="checkbox" className="mt-0.5" checked={policy.allowPaidProvisioning} disabled={busy} onChange={(event) => update({ allowPaidProvisioning: event.target.checked })} /><span>{t("researchT3.compute.allowPaidProvisioning")}</span></label>
+      <label className="flex items-start gap-2 text-[13px] text-ink"><input type="checkbox" className="mt-0.5" checked={policy.autoStopOnBudget} disabled={busy} onChange={(event) => update({ autoStopOnBudget: event.target.checked })} /><span>{t("researchT3.compute.autoStopOnBudget")}</span></label>
+      <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+        {([
+          ["periodBudgetUsd", 0, 10_000_000, "0.01"], ["maxJobUsd", 0, 10_000_000, "0.01"], ["maxRuntimeSeconds", 1, 31_536_000, "1"],
+          ["maxConcurrentJobs", 1, 100, "1"], ["maxInstances", 0, 100, "1"], ["periodDays", 1, 365, "1"], ["stallAfterMinutes", 1, 10080, "1"],
+        ] as const).map(([key, min, max, step]) => <label key={key} className="block min-w-0">
+          <span className="mb-1 block text-[12px] text-ink-secondary">{t(`researchT3.compute.${key}` as LocaleKey)}</span>
+          <input className={cn(inputCls, "w-full min-w-0")} type="number" min={min} max={max} step={step} value={policy[key] ?? ""} disabled={busy}
+            onChange={(event) => update({ [key]: event.target.value === "" && (key === "periodBudgetUsd" || key === "maxJobUsd") ? null : Number(event.target.value) } as Partial<ComputePolicy>)} />
+        </label>)}
+      </div>
+      <p className="text-[11px] leading-relaxed text-ink-secondary">{t("researchT3.compute.ownerApiHint")}</p>
+      <div><button type="button" className={primaryCls} disabled={busy} onClick={() => void save()}>{busy && <Loader2 size={13} className="animate-spin" />}{t("researchT3.compute.save")}</button></div>
+    </> : null}
+    {error && <Notice tone="error">{error}</Notice>}
+    {status && <Notice tone="status">{status}</Notice>}
+  </section>;
 }

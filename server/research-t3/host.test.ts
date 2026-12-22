@@ -48,8 +48,14 @@ describe("who is shown research_t3", () => {
   it("offers one tool with a closed action list and no field for a URL, token, environment, project, thread, runtime mode or binary", () => {
     const [tool] = RESEARCH_T3_TOOLS;
     expect(tool!.inputSchema.additionalProperties).toBe(false);
-    expect(Object.keys(tool!.inputSchema.properties).sort()).toEqual(["action", "after", "instructions", "message", "taskId", "title"]);
-    expect(tool!.inputSchema.properties.action.enum).toEqual(["project_status", "list_tasks", "start_task", "send_message", "get_task_status", "read_task", "stop_task"]);
+    expect(Object.keys(tool!.inputSchema.properties).sort()).toEqual([
+      "action", "after", "argv", "clientRequestId", "experimentId", "instructions", "message", "resourceId", "taskId", "title", "ttlSeconds",
+    ]);
+    expect(tool!.inputSchema.properties.action.enum).toEqual([
+      "project_status", "list_tasks", "start_task", "send_message", "get_task_status", "read_task", "stop_task",
+      "list_compute_resources", "list_experiments", "submit_experiment", "get_experiment_status", "read_experiment_logs",
+      "get_experiment_cost", "cancel_experiment",
+    ]);
   });
 });
 

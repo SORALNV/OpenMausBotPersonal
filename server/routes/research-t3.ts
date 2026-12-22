@@ -2,6 +2,8 @@ import { z } from "zod";
 import { isResearchError, ResearchError } from "../research-t3/errors.ts";
 import { modelPolicyInputSchema, modelSelectionSchema, runtimeModeSchema } from "../research-t3/schemas.ts";
 import type { ResearchT3Service } from "../research-t3/service.ts";
+import type { ComputeService } from "../research-t3/compute/service.ts";
+import { computeCreateInstanceSchema, computePolicySchema, computeResourceInputSchema } from "../research-t3/compute/schemas.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const connectBody = z.strictObject({ confirmEnvironmentChange: z.boolean().optional() });
@@ -16,12 +18,17 @@ const binding = (value: ReturnType<ResearchT3Service["bindingFor"]>) => value &&
   ...(value.disabledReason ? { disabledReason: value.disabledReason } : {}), revision: value.revision, createdAt: value.createdAt, updatedAt: value.updatedAt });
 
 /** Owner-only settings for the research T3 integration. Nothing here returns the credential; a Bot has no way to reach it. */
-export function createResearchT3Routes(deps: { service: ResearchT3Service }): RouteHandler {
-  const { service } = deps;
+export function createResearchT3Routes(deps: { service: ResearchT3Service; compute: ComputeService }): RouteHandler {
+  const { service, compute } = deps;
   return async ({ req, res, path, method, auth, json, readBody }) => {
     const bound = path.match(/^\/api\/bots\/([\w-]+)\/research-binding$/u);
     const botTasks = path.match(/^\/api\/bots\/([\w-]+)\/research-tasks$/u);
-    if (path !== "/api/research-t3" && !path.startsWith("/api/research-t3/") && !bound && !botTasks) return PASS;
+    const botComputePolicy = path.match(/^\/api\/bots\/([\w-]+)\/research-compute-policy$/u);
+    const computeResource = path.match(/^\/api\/research-compute\/resources\/([a-z0-9_]+)$/u);
+    const computeResourceAction = path.match(/^\/api\/research-compute\/resources\/([a-z0-9_]+)\/(create-instance|terminate|verify-billing-stopped)$/u);
+    const computeAction = path.match(/^\/api\/research-compute\/experiments\/(exp_[0-9a-f]{16})\/(cancel|terminate-instance|verify-billing-stopped|untrack)$/u);
+    const provisionReconcile = path.match(/^\/api\/research-compute\/provisions\/(cp_[0-9a-f]{16})\/reconcile$/u);
+    if (path !== "/api/research-t3" && !path.startsWith("/api/research-t3/") && !path.startsWith("/api/research-compute/") && !bound && !botTasks && !botComputePolicy) return PASS;
     if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Owner scope required", code: "owner_required" });
     res.setHeader("Cache-Control", "no-store");
     const body = async <S extends z.ZodType>(schema: S): Promise<z.infer<S>> => {
@@ -40,6 +47,54 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service }): Ro
       if (botTasks) {
         if (method === "GET") return json(res, 200, service.listOwnerTasks(botTasks[1]!));
         return json(res, 405, { error: "method not allowed" });
+      }
+      if (botComputePolicy) {
+        const botId = botComputePolicy[1]!;
+        if (method === "GET") return json(res, 200, compute.ownerPolicy(botId));
+        if (method === "PUT") {
+          const input = await body(computePolicySchema);
+          if (input.botId !== botId) throw new ResearchError("invalid_request", "The Bot ID in the policy must match the route.");
+          return json(res, 200, { policy: compute.savePolicy(input) });
+        }
+        return json(res, 405, { error: "method not allowed" });
+      }
+      if (path === "/api/research-compute/capabilities" && method === "GET") return json(res, 200, { providers: compute.capabilities() });
+      if (path === "/api/research-compute/resources") {
+        if (method === "GET") {
+          const url = new URL(req.url ?? path, "http://localhost");
+          return json(res, 200, compute.ownerResources(url.searchParams.get("botId") ?? undefined));
+        }
+        if (method === "PUT") return json(res, 200, { resource: compute.saveResource(await body(computeResourceInputSchema)) });
+        return json(res, 405, { error: "method not allowed" });
+      }
+      if (computeResource) {
+        if (method === "DELETE") { await body(z.strictObject({})); compute.removeResource(computeResource[1]!); return json(res, 200, { removed: true }); }
+        return json(res, 405, { error: "method not allowed" });
+      }
+      if (computeResourceAction && method === "POST") {
+        const [, resourceId, action] = computeResourceAction;
+        if (action === "create-instance") return json(res, 200, await compute.createInstance({ ...(await body(computeCreateInstanceSchema.omit({ resourceId: true }))), resourceId }));
+        if (action === "terminate") { const input = await body(z.strictObject({ confirm: z.literal(true) })); return json(res, 200, await compute.ownerTerminateResource(resourceId!, input.confirm)); }
+        await body(z.strictObject({})); return json(res, 200, await compute.ownerVerifyResourceBilling(resourceId!));
+      }
+      if (path === "/api/research-compute/provisions" && method === "GET") {
+        const url = new URL(req.url ?? path, "http://localhost");
+        return json(res, 200, { provisions: compute.ownerProvisions(url.searchParams.get("botId") ?? undefined) });
+      }
+      if (provisionReconcile && method === "POST") {
+        const input = await body(z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("provider-absent") }), z.strictObject({ kind: z.literal("adopt-resource"), providerResourceId: z.string().min(1).max(120) })]));
+        return json(res, 200, await compute.resolveProvision(provisionReconcile[1]!, input));
+      }
+      if (path === "/api/research-compute/experiments" && method === "GET") {
+        const url = new URL(req.url ?? path, "http://localhost");
+        return json(res, 200, { experiments: compute.ownerExperiments(url.searchParams.get("botId") ?? undefined) });
+      }
+      if (computeAction && method === "POST") {
+        const [, experimentId, action] = computeAction;
+        if (action === "cancel") { await body(z.strictObject({})); return json(res, 200, await compute.ownerCancel(experimentId!)); }
+        if (action === "terminate-instance") { const input = await body(z.strictObject({ confirm: z.literal(true) })); return json(res, 200, await compute.ownerTerminate(experimentId!, input.confirm)); }
+        if (action === "verify-billing-stopped") { await body(z.strictObject({})); return json(res, 200, await compute.verifyBilling(experimentId!)); }
+        await body(z.strictObject({})); return json(res, 200, { experiment: compute.ownerUntrack(experimentId!) });
       }
       if (path === "/api/research-t3") {
         if (method === "GET") return json(res, 200, service.snapshot());

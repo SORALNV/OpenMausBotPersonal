@@ -1,6 +1,6 @@
-# Research T3 Phase 3 — backend implementation handoff
+# Research T3 Phase 4 — backend implementation handoff
 
-Current implementation on `feat/research-t3-phase3`, based on `feat/research-t3-phase2`. Phase 1 behavior is in [`phase1-spec.md`](phase1-spec.md); Phase 2 synchronization and lifecycle rules are in [`phase2-spec.md`](phase2-spec.md); Phase 3 provider/model and handoff rules are in [`phase3-spec.md`](phase3-spec.md), with test results in [`phase3-validation.md`](phase3-validation.md). See [`operations.md`](operations.md) for the research server runbook.
+Current implementation on `feat/research-t3-phase4`, based on `feat/research-t3-phase3`. Phase 1 behavior is in [`phase1-spec.md`](phase1-spec.md); Phase 2 synchronization and lifecycle rules are in [`phase2-spec.md`](phase2-spec.md); Phase 3 provider/model and handoff rules are in [`phase3-spec.md`](phase3-spec.md); Phase 4 compute, experiment and budget rules are in [`phase4-spec.md`](phase4-spec.md). Validation notes are in [`phase1-final-validation.md`](phase1-final-validation.md), [`phase2-validation.md`](phase2-validation.md), [`phase3-validation.md`](phase3-validation.md) and [`phase4-validation.md`](phase4-validation.md). See [`operations.md`](operations.md) for the runbook.
 
 ## Module map
 
@@ -14,13 +14,19 @@ Current implementation on `feat/research-t3-phase3`, based on `feat/research-t3-
 | `server/research-t3/mcp-client.ts` | Streamable HTTP MCP session, bounded response and unknown-outcome classification |
 | `server/research-t3/oauth-setup.ts` | Scrubbed CLI approver session and OAuth PKCE exchange |
 | `server/research-t3/service.ts` | Bot binding, permission caps, serialized task operations, sync schedule, state mapping, notification dedupe and owner recovery |
-| `server/research-t3/host.ts` | Bot tool/conversation checks, bounded monitor timer and main-conversation message delivery |
-| `server/routes/research-t3.ts` | Admin-only settings, capability, task switching and uncertain follow-up management routes |
-| `server/drivers/agents-research-t3-tool.ts` | Bot-facing strict `research_t3` tool schema and prompt, including existing-Thread follow-ups |
-| `src/components/bot-settings/ResearchT3Section.tsx` | Owner UI for OAuth setup, provider/model policy, per-Bot binding/runtime mode, sync state and task switching |
+| `server/research-t3/compute/schemas.ts` | Strict compute resource, policy, provisioning, experiment, metric-history and cost types |
+| `server/research-t3/compute/store.ts` | Owner-private resource, secret, provision and experiment persistence with unknown-state preservation |
+| `server/research-t3/compute/adapters.ts` | Capability-declared SSH, Vast.ai and RunPod adapters; Colab manual-only adapter |
+| `server/research-t3/compute/service.ts` | Preflight budget/TTL/idempotency enforcement, owner provisioning, separate lifecycle actions and bounded monitor reconciliation |
+| `server/research-t3/host.ts` | Bot tool/conversation checks, bounded T3/compute monitor timer and main-conversation message delivery |
+| `server/routes/research-t3.ts` | Admin-only research, compute profile, policy, provision and experiment management routes |
+| `server/drivers/agents-research-t3-tool.ts` | Bot-facing strict `research_t3` tool schema including safe compute submit/status/log/cost/cancel actions |
+| `src/components/bot-settings/ResearchT3Section.tsx` | Owner UI for T3/model policy, per-Bot binding, task state and minimal compute policy/status panel |
 | `scripts/research-t3/cli.mjs` | Dry-run-first, testable launchd service setup/status tooling |
 
 `ResearchT3Store` is the integration's persistence API. `ResearchT3Service` depends on `ResearchConnector`; tests inject fake T3 HTTP and fake CLI runners. Future event, provider and compute adapters should stay at those boundaries rather than putting provider or compute logic into `host.ts` or the UI. T3 0.1.16 has no MCP events API; see [`phase2-spec.md`](phase2-spec.md) before changing the monitor.
+
+Compute uses a separate `ComputeStore` beside the Research T3 state. Its monitor shares the existing host timer but only reads and reconciles persisted experiment IDs; it never submits or provisions on recovery. Provider capabilities are not uniform. In particular Colab declares no automated operations, and absent GPU telemetry/cost/artifacts remain unavailable or `unknown`. See [`phase4-spec.md`](phase4-spec.md) before adding an adapter or UI operation.
 
 ## Data model
 

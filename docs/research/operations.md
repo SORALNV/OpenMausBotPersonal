@@ -1,6 +1,6 @@
 # Research T3 server: operator runbook
 
-The Research T3 integration ([Phase 1 spec](phase1-spec.md), [Phase 2 contract](phase2-spec.md), [Phase 3 model/handoff contract](phase3-spec.md)) delegates real work to a **dedicated T3 Code server**, separate
+The Research T3 integration ([Phase 1 spec](phase1-spec.md), [Phase 2 contract](phase2-spec.md), [Phase 3 model/handoff contract](phase3-spec.md), [Phase 4 compute contract](phase4-spec.md)) delegates real work to a **dedicated T3 Code server**, separate
 from the development T3 you use every day. This runbook covers running that server under launchd with
 `scripts/research-t3/cli.mjs`. It covers the server only; connecting OpenMausBot to it and binding a Bot to a Project
 is done in Bot settings.
@@ -227,7 +227,7 @@ T3 (its directory, label and port) is never touched.
 
 ## Deployment and rollback
 
-Phase 2 has not been deployed. No production launchd job, OpenMausBot installation, development T3 configuration or existing user data was changed during validation. The protocol probe used a throwaway base dir and localhost port and was removed. Do not treat a build or test fixture as an installed release.
+Phase 4 has not been deployed. No production launchd job, OpenMausBot installation, development T3 configuration, SSH host or cloud resource was changed during validation. Do not treat a build or test fixture as an installed release.
 
 Before a separately approved deployment:
 
@@ -238,4 +238,25 @@ Before a separately approved deployment:
 
 For app-only rollback, restore the saved Personal app version using the existing Personal runtime/update mechanism. Preserve OpenMausBot data and the Research T3 base directory so task history, OAuth epoch and environment identity remain available. If a later app version changes the Research T3 settings schema, first confirm its migration supports downgrade; do not overwrite or delete the data files to force a rollback. An app rollback does not stop active T3 Threads. Stopping Research T3 is a separate, owner-approved service operation. Since no production service was installed for this Phase 2 review, there is currently no production launchd state to roll back.
 
-Phase 1 validation is in [phase1-final-validation.md](phase1-final-validation.md). Phase 2 protocol and lifecycle behavior are in [phase2-spec.md](phase2-spec.md), with the focused final checks in [phase2-validation.md](phase2-validation.md).
+Phase 1 validation is in [phase1-final-validation.md](phase1-final-validation.md). Phase 2 protocol and lifecycle behavior are in [phase2-spec.md](phase2-spec.md), Phase 3 handoff behavior is in [phase3-spec.md](phase3-spec.md), and Phase 4 compute behavior is in [phase4-spec.md](phase4-spec.md). Validation records are linked from [handoff-backend.md](handoff-backend.md).
+
+## Compute resources and experiments
+
+Phase 4 has not been installed or enabled against a real host/provider. The owner must register a resource profile through the owner-only compute API and verify its provider identity and capability list before adding it to a Bot's allowlist. SSH profiles require an absolute identity path with mode 0600 or stricter, an owner-owned known-hosts file with strict host-key verification, a fixed registered host and an owner-selected remote job root. The account/container receives the command's normal OS permissions; profile allowlisting is not a sandbox.
+
+Cloud profiles retain a provider credential in the owner-private `research-compute-secrets.json` file (0600). Do not paste API keys or SSH key contents into a Bot conversation, handoff, issue or log. The UI reports credential presence only. Remove a profile only after all associated experiments are terminal and provisioning records are reconciled. A provider's 404/resource absence is not a complete billing statement; persistent storage, bandwidth or delayed charges may remain.
+
+Before letting a research Bot submit a job, configure the policy allowlist, per-job cap, rolling-period budget, TTL, concurrency and instance limits. Set `allowBotSubmit` only for a Bot that should submit code. `allowPaidProvisioning` alone does not buy anything: the owner must also call the per-instance create action with `confirmCharges: true` and a maximum estimate. The server queries provider pricing and rejects creation if the quote is unavailable or above the configured ceiling. A quote is not a bill, and the budget includes the owner-configured ancillary reserve.
+
+For a request that times out, inspect the experiment/provision ledger by its existing ID and reconcile with the provider. `unknown` means the request may have been accepted. Never create another client request ID until the existing operation is explicitly resolved. The owner may resolve a provisioning operation as absent or adopt a provider-confirmed ID. Reconciliation does not repeat a create.
+
+Keep the four lifecycle actions separate:
+
+1. Cancel a job to request process termination; read status later to confirm it stopped.
+2. Terminate an instance to request cloud deletion; this can affect a running job.
+3. Verify billing stop to query the provider for resource absence; this is not a settled account charge.
+4. Untrack to hide it from OpenMausBot lists/notifications only. It does not stop the job, instance or billing.
+
+The server monitor runs alongside the Research T3 poller. It does not call an LLM, create a replacement job, renew credentials or auto-start an instance. It collects only provider/supervisor fields and explicit `OMB_METRIC` / `OMB_PROGRESS` lines. Unsupported metrics, checkpoint/artifact retrieval, and SSH/cloud actual cost remain `unknown`/unavailable. At present `autoStopOnBudget` requests job cancellation only when the owner enables it; it does not itself terminate an instance.
+
+No real SSH, RunPod, Vast.ai or Colab operation was included in Phase 4 fixture validation. Treat provider schemas and billing semantics as requiring review against the current provider documentation before connecting credentials. See [phase4-validation.md](phase4-validation.md) for the exact check results.

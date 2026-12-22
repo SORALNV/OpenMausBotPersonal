@@ -16,6 +16,7 @@ import {
 } from "./schemas.ts";
 import type { ResearchT3Store } from "./store.ts";
 import { resolveWorkspacePath } from "./workspace-path.ts";
+import { computeSubmitSchema } from "./compute/schemas.ts";
 
 const TASK_ID = /^rt_[0-9a-f]{16}$/u;
 const taskId = z.string().regex(TASK_ID, "taskId is the id start_task returned");
@@ -28,6 +29,13 @@ export const toolArgsSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("get_task_status"), taskId }),
   z.strictObject({ action: z.literal("read_task"), taskId, after: z.number().int().min(0).optional() }),
   z.strictObject({ action: z.literal("stop_task"), taskId }),
+  z.strictObject({ action: z.literal("list_compute_resources") }),
+  z.strictObject({ action: z.literal("list_experiments") }),
+  computeSubmitSchema,
+  z.strictObject({ action: z.literal("get_experiment_status"), experimentId: z.string().regex(/^exp_[0-9a-f]{16}$/u) }),
+  z.strictObject({ action: z.literal("read_experiment_logs"), experimentId: z.string().regex(/^exp_[0-9a-f]{16}$/u) }),
+  z.strictObject({ action: z.literal("get_experiment_cost"), experimentId: z.string().regex(/^exp_[0-9a-f]{16}$/u) }),
+  z.strictObject({ action: z.literal("cancel_experiment"), experimentId: z.string().regex(/^exp_[0-9a-f]{16}$/u) }),
 ]);
 export type ToolArgs = z.infer<typeof toolArgsSchema>;
 
