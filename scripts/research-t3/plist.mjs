@@ -2,6 +2,8 @@ import { serverArguments, serviceEnvironment } from "./config.mjs";
 
 export const THROTTLE_INTERVAL = 10;
 export const EXIT_TIMEOUT = 30;
+// launchd reads Umask as a decimal integer: 63 is octal 077, so the server's logs and data are created owner-only.
+export const UMASK = 63;
 
 const escapeXml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const str = (text) => `<string>${escapeXml(text)}</string>`;
@@ -36,6 +38,8 @@ export function renderPlist(config, tools, path) {
     `  <integer>${THROTTLE_INTERVAL}</integer>`,
     `  <key>ExitTimeOut</key>`,
     `  <integer>${EXIT_TIMEOUT}</integer>`,
+    `  <key>Umask</key>`,
+    `  <integer>${UMASK}</integer>`,
     `  <key>StandardOutPath</key>`,
     `  ${str(config.stdoutPath)}`,
     `  <key>StandardErrorPath</key>`,
