@@ -26,13 +26,14 @@ const SIZES = {
   sm: { select: "py-1.5 pl-2.5 pr-8 text-[13px]", chevron: "right-1.5" },
 } as const;
 
-type SelectProps = Omit<ComponentProps<"select">, "size"> & { variant?: keyof typeof VARIANTS; size?: keyof typeof SIZES };
+type SelectProps = Omit<ComponentProps<"select">, "size"> & { variant?: keyof typeof VARIANTS; size?: keyof typeof SIZES; wrap?: boolean };
 
-type Look = { box: string; width: string; wrapper: string; chevron: string; chevronSize: number; settings: boolean };
+type Look = { box: string; width: string; wrapper: string; chevron: string; chevronSize: number; settings: boolean; wrap: boolean };
 
 /** The one dropdown. With a mouse or trackpad it opens the app's own menu; on a touch screen, the platform's picker.
  * Either way a real `<select>` holds the value, so `name`, `form`, refs and `onChange` work as on a native one. */
-export function Select({ className, variant = "field", size = "md", ...props }: SelectProps) {
+/** `wrap` lets a long chosen label run onto more lines; a touch screen's native select stays on one. */
+export function Select({ className, variant = "field", size = "md", wrap = false, ...props }: SelectProps) {
   // Settings has one select: the ghost one, 160 to 240 wide, so the selects in a card line up on their left edges.
   const settings = Boolean(useContext(SettingsLook));
   if (settings) variant = "ghost";
@@ -45,6 +46,7 @@ export function Select({ className, variant = "field", size = "md", ...props }: 
     chevron: cn("pointer-events-none absolute top-1/2 -translate-y-1/2 text-ink-secondary peer-disabled:opacity-50", ghost ? GHOST.chevron : SIZES[size].chevron),
     chevronSize: ghost ? 12 : 14,
     settings,
+    wrap,
   };
   return touch || props.multiple ? <NativeSelect look={look} props={props} /> : <MenuSelect look={look} props={props} />;
 }
@@ -324,9 +326,9 @@ function MenuSelect({ look, props }: { look: Look; props: Omit<SelectProps, "var
         aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
         aria-label={ariaLabel} aria-labelledby={labelledBy} aria-describedby={describedBy} aria-invalid={invalid}
         data-look="select" data-select-trigger=""
-        className={cn("peer absolute inset-0 flex min-w-0 cursor-pointer items-center text-start disabled:cursor-default disabled:opacity-50", look.box)}
+        className={cn("peer flex min-w-0 cursor-pointer items-center text-start disabled:cursor-default disabled:opacity-50", look.box, look.wrap ? "relative h-auto min-h-7 w-full py-1" : "absolute inset-0")}
         {...press.triggerProps} onKeyDown={onTriggerKey}>
-        <span className="min-w-0 flex-1 truncate">{shown}</span>
+        <span className={cn("min-w-0 flex-1", look.wrap ? "break-words" : "truncate")}>{shown}</span>
       </button>
       <select
         {...native}
@@ -336,7 +338,7 @@ function MenuSelect({ look, props }: { look: Look; props: Omit<SelectProps, "var
           triggerRef.current?.focus({ preventScroll: true });
           onFocus?.(event);
         }}
-        className={cn("pointer-events-none min-w-0 appearance-none truncate opacity-0", look.width, look.box)}
+        className={cn("pointer-events-none min-w-0 appearance-none truncate opacity-0", look.width, look.box, look.wrap && "absolute inset-0 size-full")}
       />
       <ChevronDown size={look.chevronSize} aria-hidden className={look.chevron} />
       {motion.shown && menu && createPortal(

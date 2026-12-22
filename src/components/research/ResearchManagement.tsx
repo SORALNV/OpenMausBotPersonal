@@ -4,13 +4,13 @@ import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import {
-  ACTIVE_JOB, keepBudget, keepExperiment, keepProvision, keepTask, policyOf, problem, selectionKey, short,
+  ACTIVE_JOB, keepBudget, keepExperiment, keepProvision, keepTask, policyOf, problem, selectionKey,
   type ComputeBudget, type Experiment, type ModelPolicy, type ModelSelection, type Provision, type TaskRow,
 } from "./model";
 import { CostPanel } from "./CostPanel";
 import { ExperimentPanel } from "./ExperimentPanel";
 import { TaskPanel } from "./TaskPanel";
-import { buttonCls, Fact, Heading, Note, Notice } from "./parts";
+import { buttonCls, Fact, Heading, Id, Note, Notice } from "./parts";
 
 export interface ResearchManagementProps {
   botId: string;
@@ -77,7 +77,7 @@ export function ResearchManagement({ botId, binding, projectTitle, connected, fa
           <Heading>{t("researchT3.manage.title")}</Heading>
           <button type="button" className={buttonCls} onClick={() => void load()}>{t("researchT3.capabilities.refresh")}</button>
         </div>
-        <Fact data-research-fact="summary-project" label={t("researchT3.binding.project")} value={projectTitle ? `${projectTitle} · ${short(binding.projectId)}` : short(binding.projectId)} />
+        <Fact data-research-fact="summary-project" label={t("researchT3.binding.project")} value={<>{projectTitle && `${projectTitle} · `}<Id kind="project" id={binding.projectId} /></>} />
         <Fact data-research-fact="summary-connection" label={t("researchT3.connection.state")} value={t(connected === null ? "researchT3.connection.unknown" : connected ? "researchT3.connection.connected" : "researchT3.manage.disconnected")} />
         <Fact data-research-fact="summary-access" label={t("researchT3.manage.access")} value={MODES[binding.runtimeMode] ? t(MODES[binding.runtimeMode]!) : binding.runtimeMode} />
         <Fact data-research-fact="summary-model" label={t("researchT3.manage.nextModel")} value={model ? `${model.instanceId} · ${model.model}` : t("researchT3.manage.serverChooses")} />

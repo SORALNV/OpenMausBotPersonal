@@ -3,7 +3,7 @@ import type { LocaleKey } from "@/locales";
 import { ACTIVE_JOB, anomalies, usd, when, type Experiment } from "./model";
 import { ComputeActions, type ComputeAction } from "./ComputeActions";
 import { MetricsPanel } from "./MetricsPanel";
-import { Disclosure, Fact, Heading, Note } from "./parts";
+import { Disclosure, Fact, Heading, Id, Note } from "./parts";
 
 export const PROVIDERS: Record<string, LocaleKey> = {
   ssh: "researchT3.manage.provider.ssh",
@@ -21,7 +21,11 @@ const STATES: Record<string, LocaleKey> = {
   stalled: "researchT3.manage.state.stalled",
   unknown: "researchT3.manage.state.unknown",
 };
-const BASIS: Record<string, LocaleKey> = {
+export const BASIS: Record<string, LocaleKey> = {
+  "launch-response": "researchT3.manage.basis.launch",
+  "thread-read": "researchT3.manage.basis.thread",
+  "project-thread-list": "researchT3.manage.basis.list",
+  "send-response": "researchT3.manage.basis.send",
   "submit-response": "researchT3.manage.basis.submit",
   "provider-status": "researchT3.manage.basis.status",
   "transport-error": "researchT3.manage.basis.error",
@@ -36,6 +40,10 @@ const FLAGS: Record<string, LocaleKey> = {
   stalled: "researchT3.manage.flag.stalled",
   connection: "researchT3.manage.flag.connection",
 };
+
+/** The plain phrase for how a state was last read; the recorded code stays in the tooltip. */
+export const Evidence = ({ code }: { code: string | undefined }) =>
+  <span title={code}>{BASIS[code ?? ""] ? t(BASIS[code!]!) : t("researchT3.manage.unknown")}</span>;
 
 /** Only what the provider's adapter declares is offered. */
 export function experimentActions(item: Experiment, operations: string[]): ComputeAction[] {
@@ -58,17 +66,17 @@ export function ExperimentPanel({ experiments, operations, onChanged }: { experi
         const supported = operations[item.provider] ?? [];
         return (
           <article key={item.id} className="flex min-w-0 flex-col gap-1 border-t border-hairline/40 pt-2" data-research-experiment={item.id}>
-            <p className="truncate text-[13px] font-medium text-ink" title={item.title} dir="auto">{item.title}</p>
+            <p className="break-words text-[13px] font-medium text-ink" title={item.title} dir="auto">{item.title}</p>
             <Fact data-research-fact="experiment-state" label={t("researchT3.manage.state")} value={t(STATES[item.status] ?? "researchT3.manage.state.unknown")} />
             <Fact label={t("researchT3.manage.providerLabel")} value={provider} />
             <Fact data-research-fact="checked" label={t("researchT3.manage.checked")} value={item.lastSyncAt === undefined ? t("researchT3.manage.neverChecked")
-              : `${when(item.lastSyncAt)} · ${BASIS[item.syncEvidence ?? ""] ? t(BASIS[item.syncEvidence!]!) : t("researchT3.manage.unknown")}`} />
+              : <>{when(item.lastSyncAt)} · <Evidence code={item.syncEvidence} /></>} />
             {flags.map((flag) => <p key={flag} className="text-[12px] text-warning" data-research-flag={flag}>{t(FLAGS[flag]!)}</p>)}
             {item.error && <Note>{item.error}</Note>}
             {item.trackingReleasedAt !== undefined && <Note tone="warning">{t("researchT3.manage.untracked")}</Note>}
             <Disclosure label={t("researchT3.manage.details")}>{() => <>
               <Fact label={t("researchT3.manage.jobId")} value={<span title={item.remoteJobId}>{item.remoteJobId}</span>} />
-              <Fact label={t("researchT3.manage.experimentId")} value={<span title={item.id}>{item.id}</span>} />
+              <Fact label={t("researchT3.manage.experimentId")} value={<Id full kind="experiment" id={item.id} />} />
               <Fact data-research-fact="started" label={t("researchT3.manage.started")} value={time(item.startedAt)} />
               <Fact data-research-fact="ended" label={t("researchT3.manage.ended")} value={time(item.finishedAt)} />
               <Fact data-research-fact="job-estimate" label={t("researchT3.manage.estimated")} value={item.estimatedCostUsd === null ? t("researchT3.manage.notRecorded") : usd(item.estimatedCostUsd)} />

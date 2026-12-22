@@ -57,3 +57,12 @@ States handled: loading, per-source error beside the summary, empty tasks and ex
 Task details also hold the owner follow-up composer, "Stop research run" and on-demand raw output (`research/TaskControls.tsx`).
 
 New strings are `researchT3.manage.*` in `en.json`; other language packs use the English fallback. Tests: `src/components/research/ResearchManagement.dom.test.ts`.
+
+## Phase 6 polish
+
+- **IDs.** Thread, task, project and experiment IDs carry the full value in a tooltip and have a copy button (`CopyId` in `research/parts.tsx`, through `copyText`). It copies the ID only. A failed copy stays on screen with the full ID. Task IDs inside the lineage sentence and IDs in connection status messages have no button.
+- **Wrapping.** `Select` takes `wrap`, used by the model and strategy dropdowns in `TaskPanel`. A touch screen gets the native `<select>`, which stays on one line and keeps its tooltip. Experiment titles wrap.
+- **Last sync.** The evidence code is shown as a phrase (`researchT3.manage.basis.*`, shared with experiments), with the code in the tooltip. The connection state is still the recorded word.
+- **Compute settings panel.** It reads `resources` and `policy.allowedResourceIds` without guards; a response missing either unmounts the whole section. The owner route sends both (`ownerPolicy` returns a schema-parsed policy or `null`), so test fixtures must send them too. The full-section test in `ResearchT3Section.dom.test.ts` has a complete fixture.
+
+None of these changes has been checked in a rendered app.

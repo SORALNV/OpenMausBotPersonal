@@ -9,7 +9,7 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { Select } from "../Select";
 import { inputCls } from "./field";
 import { codeOf, policyOf, problem, selectionKey, short, type ModelOptionValue, type ModelPolicy, type ModelSelection } from "../research/model";
-import { buttonCls, Fact, Heading, Notice, fieldFocusCls } from "../research/parts";
+import { buttonCls, Fact, Heading, Notice, fieldFocusCls, CopyId, Id } from "../research/parts";
 import { ResearchManagement } from "../research/ResearchManagement";
 
 const OAUTH_ACCESS_LEVELS = [
@@ -402,7 +402,7 @@ function ResearchT3({ botId }: { botId: string }) {
           <p className="text-[13px] text-ink-secondary" data-research-fact="binding">{t("researchT3.binding.none")}</p>
         ) : (
           <div className="flex flex-col gap-1">
-            <Fact data-research-fact="project" label={t("researchT3.binding.project")} value={<span title={current.projectId}>{currentTitle === short(current.projectId) ? currentTitle : `${currentTitle} · ${short(current.projectId)}`}</span>} />
+            <Fact data-research-fact="project" label={t("researchT3.binding.project")} value={<>{currentTitle !== short(current.projectId) && `${currentTitle} · `}<Id kind="project" id={current.projectId} /></>} />
             <Fact data-research-fact="folder" label={t("researchT3.binding.folder")} value={<span title={current.workspacePath}>{current.workspacePath}</span>} />
             <Fact data-research-fact="binding" label={t("researchT3.binding.state")} value={current.enabled ? t("researchT3.binding.enabled") : t("researchT3.binding.disabled")} />
             {!current.enabled && (
@@ -425,15 +425,18 @@ function ResearchT3({ botId }: { botId: string }) {
               const elsewhere = project.boundBotId !== null && project.boundBotId !== botId;
               const unavailable = elsewhere || (project.archived && current?.projectId !== project.id);
               return (
-                <label key={project.id} data-research-project={project.id} data-unavailable={unavailable ? "" : undefined} className={cn("flex items-start gap-2 text-[13px]", unavailable ? "cursor-not-allowed text-ink-secondary" : "cursor-pointer text-ink")}>
+                <div key={project.id} className="flex min-w-0 items-start gap-1">
+                <label data-research-project={project.id} data-unavailable={unavailable ? "" : undefined} className={cn("flex min-w-0 flex-1 items-start gap-2 text-[13px]", unavailable ? "cursor-not-allowed text-ink-secondary" : "cursor-pointer text-ink")}>
                   <input type="radio" name={`research-project-${botId}`} className="mt-0.5" value={project.id} checked={selected === project.id} disabled={!idle || unavailable} onChange={() => { setPicked(project.id); setBindingNote({}); }} />
                   <span className="min-w-0">
                     <span className="block truncate" title={project.title}>{project.title}</span>
-                    <span className="block truncate text-[12px] text-ink-secondary">
+                    <span className="block truncate text-[12px] text-ink-secondary" title={project.id}>
                       {short(project.id)}{elsewhere ? ` · ${t("researchT3.binding.takenElsewhere")}` : project.archived ? ` · ${t("researchT3.binding.archived")}` : ""}
                     </span>
                   </span>
                 </label>
+                <CopyId kind="project" id={project.id} />
+                </div>
               );
             })}
           </div>
