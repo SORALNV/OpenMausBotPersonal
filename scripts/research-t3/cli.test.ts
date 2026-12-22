@@ -1,7 +1,7 @@
 // The research T3 operator CLI, in a temp HOME with a fake `t3` shim, an injected launchctl and a fake HTTP server standing in
 // for the research server. Nothing here runs the real launchctl, the real t3, or contacts the development T3.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer as createTcpServer } from "node:net";
@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "./cli.mjs";
 import { spawnLaunchctl } from "./launchd.mjs";
 import { redactLine } from "./probe.mjs";
+import { main as stageMain, SERVER_MARKERS } from "./stage-check.mjs";
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 const cleanup: Array<() => unknown> = [];
@@ -283,7 +284,7 @@ describe("install", () => {
 });
 
 describe("refusals", () => {
-  const commands = ["plist", "install", "uninstall", "start", "stop", "status", "logs"];
+  const commands = ["plist", "install", "uninstall", "start", "stop", "status", "logs", "health", "rotate-logs"];
 
   it.each(commands)("%s refuses port 3773 before any launchctl call or request", async (command) => {
     expect(await r.go([command, "--yes", "--port", "3773", "--home", r.home])).toBe(1);
@@ -520,5 +521,241 @@ describe("as a program", () => {
     expect(refused.status).toBe(1);
     expect(refused.stderr).toMatch(/refusing port 3773/);
     expect(existsSync(join(r.home, ".t3-research"))).toBe(false);
+  });
+});
+
+function privateFile(path: string, body: string, mode = 0o600): string {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body);
+  chmodSync(path, mode);
+  return path;
+}
+
+/** A research base dir as a running T3 leaves it, in the temp home. */
+function researchBase() {
+  const base = join(r.home, ".t3-research");
+  mkdirSync(base, { recursive: true });
+  chmodSync(base, 0o700);
+  privateFile(join(base, "userdata", "environment-id"), "env-research-1\n");
+  const log = privateFile(join(base, "userdata", "logs", "server.log"), "line one\n");
+  return { base, log };
+}
+
+const uid = process.getuid?.() ?? 0;
+const statusOf = (check: string) => new RegExp(`^${check}\\s{2,}(\\w+)`, "m").exec(r.out.join("\n"))?.[1];
+const health = async (healthPort: number, extra: string[] = [], overrides: Record<string, unknown> = {}) => {
+  r.out.length = 0;
+  return r.go(["health", "--port", String(healthPort), "--home", r.home, ...extra], { uid, ...overrides });
+};
+
+describe("health", () => {
+  it("is ok for a running, private research server, reading only the well-known endpoint and launchctl print", async () => {
+    const research = await fakeResearchServer();
+    const { log } = researchBase();
+    privateFile(join(r.home, ".t3-research", "userdata", "secrets", "token.bin"), "SECRET-TOKEN");
+    r.loaded = true;
+    expect(await health(research.port)).toBe(0);
+    for (const check of ["base dir", "port", "environment-id file", "server", "environment match", "launchd job", "server.log size", "private files"]) {
+      expect(statusOf(check), check).toBe("ok");
+    }
+    expect(research.requests).toEqual(["GET /.well-known/t3/environment"]);
+    expect(r.calls).toEqual([["print", "gui/501/com.sora.t3code.research"]]);
+    expect(r.text()).not.toContain("SECRET-TOKEN");
+    expect(statSync(log).mode & 0o777).toBe(0o600);
+  });
+
+  it("fails on a missing base dir and a dead server, and reports the comparison as unknown", async () => {
+    expect(await health(port)).toBe(1);
+    expect(statusOf("base dir")).toBe("fail");
+    expect(statusOf("environment-id file")).toBe("fail");
+    expect(statusOf("server")).toBe("fail");
+    expect(statusOf("environment match")).toBe("unknown");
+    expect(statusOf("server.log size")).toBe("unknown");
+    expect(statusOf("private files")).toBe("unknown");
+    expect(statusOf("launchd job")).toBe("warn");
+  });
+
+  it("fails on a different environment id, a readable base dir, or a loose log, without repairing them", async () => {
+    const research = await fakeResearchServer({ environmentId: "env-other" });
+    const { base, log } = researchBase();
+    chmodSync(base, 0o755);
+    chmodSync(log, 0o644);
+    expect(await health(research.port)).toBe(1);
+    expect(statusOf("environment match")).toBe("fail");
+    expect(statusOf("base dir")).toBe("fail");
+    expect(statusOf("private files")).toBe("fail");
+    expect(statSync(log).mode & 0o777).toBe(0o644);
+    expect(statSync(base).mode & 0o777).toBe(0o755);
+  });
+
+  it("never turns an unknown launchctl answer into ok, and warns about a large log without failing", async () => {
+    const research = await fakeResearchServer();
+    const { log } = researchBase();
+    writeFileSync(log, Buffer.alloc(1024 * 1024 + 1));
+    r.fail.print = { code: 1, stdout: "", stderr: "Operation not permitted" };
+    expect(await health(research.port, ["--log-warn-mb", "1"])).toBe(0);
+    expect(statusOf("launchd job")).toBe("unknown");
+    expect(statusOf("server.log size")).toBe("warn");
+    expect(await health(research.port, [], { run: () => Promise.reject(new Error("no launchctl here")) })).toBe(0);
+    expect(statusOf("launchd job")).toBe("unknown");
+  });
+
+  it("does not follow a log or environment-id link out of the base dir, and --json lists the checks", async () => {
+    const research = await fakeResearchServer();
+    const { log } = researchBase();
+    rmSync(log);
+    symlinkSync(join(r.home, ".t3", "sentinel"), log);
+    expect(await health(research.port, ["--json"])).toBe(1);
+    const report = JSON.parse(r.out.join("\n"));
+    expect(report.ok).toBe(false);
+    expect(report.checks.find((check: { check: string }) => check.check === "server.log size").status).toBe("fail");
+  });
+});
+
+describe("rotate-logs", () => {
+  const rotateLogs = async (extra: string[] = []) => {
+    r.out.length = 0;
+    return r.go(["rotate-logs", ...flags(), "--home", r.home, ...extra], { user: "owner" });
+  };
+  const listing = (log: string) => readdirSync(dirname(log)).sort();
+
+  it("is a dry run without --yes and prints a newsyslog snippet", async () => {
+    const { log } = researchBase();
+    expect(await rotateLogs()).toBe(0);
+    expect(r.out[0]).toMatch(/^DRY RUN/);
+    expect(listing(log)).toEqual(["server.log"]);
+    expect(r.out.join("\n")).toContain(`${log}  owner:staff  600  5  51200  *  N`);
+    expect(r.out.join("\n")).toContain("never writes /etc");
+  });
+
+  it("--yes keeps the last N rotated files, all 0600", async () => {
+    const { log } = researchBase();
+    chmodSync(log, 0o644);
+    for (const number of [1, 2, 3, 7]) privateFile(`${log}.${number}`, `old ${number}`, 0o644);
+    expect(await rotateLogs(["--yes", "--keep", "3"])).toBe(0);
+    expect(listing(log)).toEqual(["server.log", "server.log.1", "server.log.2", "server.log.3"]);
+    expect([1, 2, 3].map((number) => readFileSync(`${log}.${number}`, "utf8"))).toEqual(["line one\n", "old 1", "old 2"]);
+    expect(readFileSync(log, "utf8")).toBe("");
+    for (const name of listing(log)) expect(statSync(join(dirname(log), name)).mode & 0o777, name).toBe(0o600);
+  });
+
+  it("keeps five by default, and rotates when the job is loaded but not running", async () => {
+    const { log } = researchBase();
+    r.fail.print = { code: 0, stdout: "\tstate = not running\n", stderr: "" };
+    for (let round = 0; round < 7; round += 1) {
+      writeFileSync(log, `round ${round}`);
+      expect(await rotateLogs(["--yes"])).toBe(0);
+    }
+    expect(listing(log)).toHaveLength(6);
+  });
+
+  it.each([
+    ["running", { code: 0, stdout: "state = running\n", stderr: "" }],
+    ["about to be restarted", { code: 0, stdout: "state = spawn scheduled\n", stderr: "" }],
+    ["unknown", { code: 1, stdout: "", stderr: "Operation not permitted" }],
+  ])("refuses while the job is %s", async (_, printed) => {
+    const { log } = researchBase();
+    r.fail.print = printed;
+    expect(await rotateLogs(["--yes"])).toBe(1);
+    expect(listing(log)).toEqual(["server.log"]);
+    expect(readFileSync(log, "utf8")).toBe("line one\n");
+  });
+
+  it("refuses while something listens on the port, or when the log links outside the base dir", async () => {
+    const { log } = researchBase();
+    const research = await fakeResearchServer();
+    expect(await r.go(["rotate-logs", "--yes", "--port", String(research.port), "--home", r.home])).toBe(1);
+    expect(listing(log)).toEqual(["server.log"]);
+    rmSync(log);
+    symlinkSync(join(r.home, ".t3", "sentinel"), log);
+    expect(await rotateLogs(["--yes"])).toBe(1);
+    expect(readFileSync(join(r.home, ".t3", "sentinel"), "utf8")).toBe("dev data");
+    expect(listing(log)).toEqual(["server.log"]);
+  });
+
+  it("validates --keep and has nothing to do without a log", async () => {
+    expect(await rotateLogs(["--keep", "0"])).toBe(1);
+    expect(await rotateLogs(["--yes"])).toBe(0);
+    expect(r.out.join("\n")).toContain("nothing to rotate");
+  });
+});
+
+describe("the final plist", () => {
+  it("creates files owner-only through Umask", async () => {
+    await r.go(["plist", ...flags(), "--home", r.home]);
+    expect(plistOf(r.out.join("\n"))).toMatch(/<key>Umask<\/key>\s*<integer>63<\/integer>/);
+  });
+
+  const plutil = "/usr/bin/plutil";
+  const title = existsSync(plutil) ? "passes plutil -lint" : `plutil -lint SKIPPED: ${plutil} is not available on this machine`;
+  it.skipIf(!existsSync(plutil))(title, async () => {
+    const dir = tempDir("omb-research-t3-plist-");
+    expect(await r.go(["plist", "--write", ...flags(), "--home", r.home, "--plist-dir", dir])).toBe(0);
+    const file = join(dir, "com.sora.t3code.research.plist");
+    const lint = spawnSync(plutil, ["-lint", file], { encoding: "utf8" });
+    expect(lint.stdout + lint.stderr).toContain("OK");
+    expect(lint.status).toBe(0);
+    const parsed = JSON.parse(spawnSync(plutil, ["-convert", "json", "-o", "-", file], { encoding: "utf8" }).stdout);
+    expect(parsed).toMatchObject({ Label: "com.sora.t3code.research", Umask: 0o077, KeepAlive: { SuccessfulExit: false }, ThrottleInterval: 10, ExitTimeOut: 30 });
+    expect(Object.keys(parsed.EnvironmentVariables).sort()).toEqual(["HOME", "PATH", "T3CODE_HOME"]);
+  });
+});
+
+describe("stage-check", () => {
+  function fakeApp(body = SERVER_MARKERS.map((marker) => `"${marker}"`).join(";")) {
+    const app = join(tempDir("omb-stage-"), "Fake.app");
+    privateFile(join(app, "Contents", "Resources", "server", "index.js"), body);
+    privateFile(join(app, "Contents", "Resources", "app.asar"), `{"note":"${r.home}/.t3-research is fine; (~/.t3) in a message is fine"}`);
+    return app;
+  }
+  const codesigned: string[][] = [];
+  const stage = async (app: string, code = 0) => {
+    r.out.length = 0;
+    return stageMain([app, "--home", r.home], {
+      realHomes: [r.home],
+      out: (line: string) => r.out.push(line),
+      err: (line: string) => r.err.push(line),
+      run: async (command: string, args: string[]) => {
+        codesigned.push([command, ...args]);
+        return { code, stdout: "", stderr: code ? "a sealed resource is missing" : "" };
+      },
+    });
+  };
+
+  it("passes a signed app with every marker and no ~/.t3 path", async () => {
+    const app = fakeApp();
+    codesigned.length = 0;
+    expect(await stage(app)).toBe(0);
+    expect(codesigned).toEqual([["/usr/bin/codesign", "--verify", "--deep", "--strict", realpathSync(app)]]);
+    expect(statusOf("code signature")).toBe("ok");
+  });
+
+  it("fails on a bad signature, a missing marker, or a missing bundle", async () => {
+    expect(await stage(fakeApp(), 1)).toBe(1);
+    expect(statusOf("code signature")).toBe("fail");
+    expect(await stage(fakeApp('"/api/research-t3"'))).toBe(1);
+    expect(r.out.join("\n")).toMatch(/marker \/api\/research-t3\/health\s+fail/);
+    const app = fakeApp();
+    rmSync(join(app, "Contents", "Resources", "server"), { recursive: true });
+    expect(await stage(app)).toBe(1);
+    expect(statusOf("server bundle")).toBe("fail");
+    expect(await stage(join(app, "nope"))).toBe(1);
+  });
+
+  it("fails on a text or a link that points into ~/.t3, including across a read boundary", async () => {
+    for (const body of [`"${r.home}/.t3/userdata"`, '"/Users/someone/.T3"', `${"x".repeat(1024 * 1024 - 5)} ${r.home}/.t3/x`]) {
+      const app = fakeApp();
+      privateFile(join(app, "Contents", "Resources", "config.json"), body);
+      expect(await stage(app), body.slice(-40)).toBe(1);
+      expect(statusOf("no ~/.t3 paths")).toBe("fail");
+    }
+    const app = fakeApp();
+    symlinkSync(join(r.home, ".t3", "sentinel"), join(app, "Contents", "Resources", "linked"));
+    expect(await stage(app)).toBe(1);
+    expect(statusOf("no ~/.t3 paths")).toBe("fail");
+  });
+
+  it("needs exactly one app path", async () => {
+    expect(await stageMain([], { err: () => {} })).toBe(2);
   });
 });

@@ -7,6 +7,8 @@ export const DEV_LABEL = "com.t3tools.t3code.service";
 export const RESEARCH_LABEL = "com.sora.t3code.research";
 export const RESEARCH_PORT = 3774;
 export const HOST = "127.0.0.1";
+export const LOG_WARN_MB = 50;
+export const LOG_KEEP = 5;
 export const SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /** An operator mistake or a refused configuration; `code` becomes the process exit status. */
@@ -29,7 +31,7 @@ function canonical(path) {
 }
 
 // Whole path segments, compared without regard to case: the default macOS volume is case-insensitive, so ~/.T3 is ~/.t3.
-const within = (inner, outer) => {
+export const within = (inner, outer) => {
   const a = inner.toLowerCase();
   const b = outer.toLowerCase();
   return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
@@ -38,6 +40,12 @@ const within = (inner, outer) => {
 function absolutePath(name, value) {
   if (typeof value !== "string" || !isAbsolute(value)) throw new CliError(`${name} must be an absolute path (got ${JSON.stringify(value)})`);
   return resolve(value);
+}
+
+function parseWhole(name, value, min, max) {
+  const number = /^\d+$/.test(String(value)) ? Number(value) : Number.NaN;
+  if (!Number.isInteger(number) || number < min || number > max) throw new CliError(`${name} must be an integer between ${min} and ${max} (got ${JSON.stringify(value)})`);
+  return number;
 }
 
 function parsePort(value) {
@@ -94,6 +102,11 @@ export function resolveConfig({ values = {}, env = process.env, realHomes } = {}
     stdoutPath: join(logDir, "stdout.log"),
     stderrPath: join(logDir, "stderr.log"),
     runtimePath: join(baseDir, "userdata", "server-runtime.json"),
+    environmentIdPath: join(baseDir, "userdata", "environment-id"),
+    serverLogPath: join(baseDir, "userdata", "logs", "server.log"),
+    secretsDir: join(baseDir, "userdata", "secrets"),
+    logWarnMb: parseWhole("log warning threshold (MB)", pick("log-warn-mb", "RESEARCH_T3_LOG_WARN_MB") ?? LOG_WARN_MB, 1, 1_000_000),
+    keep: parseWhole("--keep", values.keep ?? LOG_KEEP, 1, 100),
     devDirs,
     t3Bin: pick("t3-bin", "RESEARCH_T3_BIN"),
     launchctl: pick("launchctl", "RESEARCH_T3_LAUNCHCTL") ?? "launchctl",

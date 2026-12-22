@@ -7,11 +7,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { CliError, DEV_LABEL, DEV_PORT, locateTools, resolveConfig, scrubbedNames, serverArguments, servicePath } from "./config.mjs";
+import { healthReport, renderTable } from "./health.mjs";
 import { launchd, spawnLaunchctl } from "./launchd.mjs";
 import { renderPlist } from "./plist.mjs";
 import { fetchEnvironment, portIsFree, readRuntime, redactLine } from "./probe.mjs";
+import { newsyslogSnippet, planRotation, rotate } from "./rotate.mjs";
 
-const COMMANDS = ["plist", "install", "uninstall", "start", "stop", "status", "logs"];
+const COMMANDS = ["plist", "install", "uninstall", "start", "stop", "status", "logs", "health", "rotate-logs"];
 const OPTIONS = {
   home: { type: "string" },
   "base-dir": { type: "string" },
@@ -28,6 +30,8 @@ const OPTIONS = {
   lines: { type: "string" },
   stream: { type: "string" },
   raw: { type: "boolean" },
+  keep: { type: "string" },
+  "log-warn-mb": { type: "string" },
   help: { type: "boolean", short: "h" },
 };
 
@@ -41,6 +45,8 @@ Commands
   stop        launchctl bootout; the plist stays, so the service returns at next login
   status      launchd state, server-runtime.json and /.well-known/t3/environment, compared with the dev T3
   logs        last lines of the service logs (pairing URLs masked unless --raw)
+  health      read-only ok/warn/fail/unknown table; exit 1 if anything fails
+  rotate-logs dry run by default; with --yes: rotate userdata/logs/server.log while the job is not running
 
 Flags (each also settable as RESEARCH_T3_<NAME>: HOME, BASE_DIR, PORT, LABEL, WORKSPACE, BIN, PLIST_DIR, LAUNCHCTL)
   --home <dir>        default $HOME            --base-dir <dir>   default <home>/.t3-research
@@ -48,8 +54,10 @@ Flags (each also settable as RESEARCH_T3_<NAME>: HOME, BASE_DIR, PORT, LABEL, WO
   --workspace <dir>   default <home>/research-t3-workspace (the server's cwd)
   --t3-bin <file>     default: t3 on PATH      --plist-dir <dir>  default <home>/Library/LaunchAgents
   --extra-path <dir>  extra PATH entry (repeatable)
-  --yes               confirm install/uninstall   --json   machine-readable status
+  --yes               confirm install/uninstall/rotate-logs   --json   machine-readable status/health
   --lines <n>  --stream out|err|both  --raw       for logs
+  --keep <n>          rotated server.log files to keep, default 5
+  --log-warn-mb <n>   health warns above this server.log size, default 50 (RESEARCH_T3_LOG_WARN_MB)
 `;
 
 function defaults() {
@@ -59,6 +67,7 @@ function defaults() {
     err: (line) => process.stderr.write(`${line}\n`),
     fetch: globalThis.fetch,
     uid: process.getuid?.() ?? 0,
+    user: userInfo().username,
     realHomes: [homedir(), userInfo().homedir],
     run: undefined,
   };
@@ -297,7 +306,37 @@ async function cmdLogs({ values }, deps) {
   return 0;
 }
 
-const HANDLERS = { plist: cmdPlist, install: cmdInstall, uninstall: cmdUninstall, start: cmdStart, stop: cmdStop, status: cmdStatus, logs: cmdLogs };
+async function cmdHealth({ values }, deps) {
+  const { config, service } = prepare(values, deps);
+  const report = await healthReport({ config, service, fetchImpl: deps.fetch, uid: deps.uid });
+  if (values.json) deps.out(JSON.stringify(report, null, 2));
+  else {
+    for (const line of renderTable(report.checks)) deps.out(line);
+    deps.out(report.ok ? "no check failed (warn and unknown are not ok: read them)" : "health check FAILED");
+  }
+  return report.ok ? 0 : 1;
+}
+
+async function cmdRotateLogs({ values }, deps) {
+  const { config, service } = prepare(values, deps);
+  const plan = await planRotation({ config, service });
+  if (!values.yes) deps.out("DRY RUN: nothing was changed. Run again with --yes to rotate.");
+  if (plan.refusal) {
+    if (values.yes) throw new CliError(plan.refusal);
+    deps.out(`would be refused now: ${plan.refusal}`);
+  } else if (!plan.steps.length) {
+    deps.out(`nothing to rotate: ${config.serverLogPath} is absent or empty`);
+  } else {
+    if (values.yes) rotate(plan);
+    for (const step of plan.steps) deps.out(`  ${step.text}`);
+    if (values.yes) deps.out(`rotated ${config.serverLogPath}; keeping ${config.keep}`);
+  }
+  deps.out("");
+  for (const line of newsyslogSnippet(config, deps.user)) deps.out(line);
+  return 0;
+}
+
+const HANDLERS = { plist: cmdPlist, install: cmdInstall, uninstall: cmdUninstall, start: cmdStart, stop: cmdStop, status: cmdStatus, logs: cmdLogs, health: cmdHealth, "rotate-logs": cmdRotateLogs };
 
 /** Runs one command and returns the process exit status. `overrides` injects launchctl (`run`), fetch, env and the output sinks in tests. */
 export async function main(argv, overrides = {}) {

@@ -104,8 +104,28 @@ Run the CLI from the repository root: `node scripts/research-t3/cli.mjs <command
 | `stop` | `launchctl bootout`. The plist stays, so the server comes back at next login. In-flight T3 sessions get `ExitTimeOut` (30 s) to end. |
 | `start` | If loaded, `kickstart` (a running server is untouched). Otherwise port check, then `bootstrap`. Exit 3 if the port is taken. |
 | `uninstall` | Dry run; with `--yes`, `bootout` and delete the plist. Data, workspace and logs stay: delete them yourself to remove research data. |
+| `health` | Read-only check table (below). Exit 1 if any row is `fail`. |
+| `rotate-logs` | Dry run; with `--yes`, rotate `userdata/logs/server.log` while the job is not running (below). |
 
 Exit codes: 0 success, 1 failure or refusal, 2 usage error, 3 port conflict.
+
+### Health
+
+`research-t3 health [--json] [--log-warn-mb <n>]` changes nothing and reads no token. It runs one `launchctl print` and one
+`GET /.well-known/t3/environment` on the research port, and otherwise looks at files under the research base dir.
+
+| Row | `ok` | Otherwise |
+| --- | --- | --- |
+| base dir | exists, mode 0700, yours | `fail`. A base dir overlapping `~/.t3` is refused before any check. |
+| port | not 3773 | 3773 is refused before any check. |
+| environment-id file | `userdata/environment-id` is a plain file inside the base dir | `fail` |
+| server | the endpoint answers with an environment id | `fail` |
+| environment match | the file and the server report the same id | `fail` if they differ, `unknown` if either is missing |
+| launchd job | state `running` | `warn` if not loaded or not running, `unknown` if `launchctl` cannot say |
+| server.log size | below the threshold (default 50 MB, `RESEARCH_T3_LOG_WARN_MB`) | `warn`; `unknown` if there is no log |
+| private files | logs and `userdata/secrets` files are owner-only | `fail`; `unknown` if none exist. Nothing is repaired. |
+
+`warn` and `unknown` do not change the exit status. Neither one means healthy.
 
 `KeepAlive` is `SuccessfulExit=false` with `ThrottleInterval` 10 s: a crash restarts the server, a clean exit does not,
 and a port conflict does not spin forever.
@@ -122,8 +142,35 @@ binds only the loopback host given on its command line.
 ### Logs
 
 `~/.t3-research/launchd-logs/stdout.log` and `stderr.log` are created 0600 before launchd opens them, and contain the
-one-time pairing URL. Treat them as secrets and do not paste them. There is no rotation: stop the service and truncate
-(`: > file`) when they grow. T3's own logs live under the base dir's `userdata`.
+one-time pairing URL. Treat them as secrets and do not paste them. The plist sets `Umask` 077, so files the server creates
+are owner-only; run `install --yes` again to apply it to an earlier plist. These two launchd logs are not rotated by the
+CLI: stop the service and truncate (`: > file`) when they grow.
+
+T3's `userdata/logs/server.log` is rotated by hand:
+
+```sh
+research-t3 stop
+research-t3 rotate-logs          # dry run: lists the renames
+research-t3 rotate-logs --yes    # server.log -> server.log.1 ... keeps --keep files (default 5), all 0600
+research-t3 start
+```
+
+It refuses when the job is running or about to be restarted, when `launchctl` cannot say, when something listens on the
+research port, and when the log is not a plain file inside the base dir. Every run also prints a `newsyslog.conf` snippet
+for `server.log` and the launchd logs. Installing it under `/etc/newsyslog.d/` is your choice and needs `sudo`; the CLI
+never writes `/etc`. newsyslog does not know whether the server is running, so a running server keeps writing into the
+renamed file until it restarts.
+
+## Checking a packaged app before staging
+
+```sh
+node scripts/research-t3/stage-check.mjs "/path/to/OpenMausBot Personal.app" [--json]
+```
+
+Read-only; it builds and installs nothing. It runs `codesign --verify --deep --strict`, looks for every string in
+`SERVER_MARKERS` (in `stage-check.mjs`) in `Contents/Resources/server`, and fails if a file in the package names a
+`/Users/<name>/.t3` path or a link in it leads into `~/.t3`. Unlike `health`, it exits 0 only when every row is `ok`.
+The markers show that a route is in the bundle, not that it works.
 
 ## Approving threads that are waiting
 
@@ -204,7 +251,8 @@ and a fake HTTP server. Specifically unverified:
 
 - `launchctl bootstrap`, `bootout`, `kickstart` and `print` against the real research label, including the
   `gui/<uid>` domain choice and how `print` output is parsed for `state` and `pid`.
-- That the plist loads (`plutil -lint` on the printed plist is the only check suggested above) and that `RunAtLoad`,
+- That the plist loads (`plutil -lint`, which the tests run on a generated copy, checks syntax only), that `Umask` takes
+  effect, the path and rotation behavior of T3's own `server.log`, and that `RunAtLoad`,
   `KeepAlive`, `ThrottleInterval` and `ExitTimeOut` behave as intended for `t3 serve`, including the stop sequence.
 - That the launchd-started `t3 serve` prints its pairing URL into `stdout.log`. T3's help says only the background service
   mode does not print it; `t3 pair --base-dir` is the fallback shown in step 5.
@@ -222,10 +270,15 @@ and a fake HTTP server. Specifically unverified:
 
 `pnpm exec vitest run scripts/research-t3` runs the CLI against a temp `HOME`, a fake `t3` shim that fails the test if it is
 ever executed, an injected launchctl whose calls are asserted, and a fake HTTP server. It covers plist content, the dry-run
-default, refusal of port 3773 and the development base dir and label, environment scrubbing, status output, and that the dev
-T3 (its directory, label and port) is never touched.
+default, refusal of port 3773 and the development base dir and label, environment scrubbing, status output, health rows,
+log rotation, `stage-check` against a fake app folder with an injected `codesign`, and that the dev T3 (its directory,
+label and port) is never touched.
 
 ## Deployment and rollback
+
+Pointers: back up the OpenMausBot data directory and the current app bundle, and keep `~/.t3-research` whole (stop the
+research server before copying it). Restoring the previous app is described below; removing the service is
+`uninstall --yes`, which keeps the data.
 
 Phase 4 has not been deployed. No production launchd job, OpenMausBot installation, development T3 configuration, SSH host or cloud resource was changed during validation. Do not treat a build or test fixture as an installed release.
 
