@@ -177,7 +177,7 @@ export class ComputeStore {
       if (existing.requestHash !== input.requestHash || existing.resourceId !== input.resourceId) throw new ResearchError("idempotency_conflict", "clientRequestId was already used for a different experiment request.");
       return { experiment: clone(existing), duplicate: true };
     }
-    if (this.experiments.some((item) => item.resourceId === input.resourceId && ["reserved", "submitting", "running", "stalled", "unknown"].includes(item.status) && item.clientRequestId !== input.clientRequestId)) throw new ResearchError("resource_busy", "This resource has an active or unknown experiment, including one whose OMB tracking was released. Reconcile or stop it before starting another.");
+    if (this.experiments.some((item) => item.resourceId === input.resourceId && ["reserved", "submitting", "running", "stalled", "unknown"].includes(item.status) && item.clientRequestId !== input.clientRequestId)) throw new ResearchError("resource_busy", "This resource has an active or unknown experiment, including one whose MausBot tracking was released. Reconcile or stop it before starting another.");
     const at = this.now();
     const experiment = experimentSchema.parse({ ...input, id: `exp_${randomBytes(8).toString("hex")}`, createdAt: at, updatedAt: at });
     const next = [...this.experiments, experiment];

@@ -49,6 +49,21 @@ const EN_ALLOWED: Record<string, string> = {
   "researchT3.title": "the Personal fork's Research T3 settings name the T3 Code app it connects to",
   "researchT3.intro": "the Personal fork's Research T3 settings name the T3 Code app it connects to",
   "researchT3.error.unsupported": "the Personal fork's Research T3 settings name the T3 Code app it connects to",
+  "researchT3.tasks.operationReconcile": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "researchT3.tasks.operationReleased": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "researchT3.tasks.confirmOperationRetry": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "researchT3.tasks.confirmOperationRelease": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "researchT3.capabilities.hint": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "researchT3.capabilities.empty": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "researchT3.policy.noCandidates": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "researchT3.tasks.confirmHandoff": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "server.researchT3.task": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "server.researchT3.waiting": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "server.researchT3.connection": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "server.researchT3.reconnected": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "server.researchT3.inspect": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "server.researchT3.started": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
+  "server.researchT3.original": "the Personal fork's Research T3 integration names the T3 Code app it connects to",
 };
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -84,6 +99,9 @@ const ALLOWED: ReadonlyArray<{ file: string; snippet?: string; why: string }> = 
   { file: "server/research-t3/store.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
   { file: "server/routes/research-t3.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
   { file: "src/components/bot-settings/sections.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/compute/service.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/handoff.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
+  { file: "server/research-t3/model-policy.ts", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
   { file: "server/index.ts", snippet: "Research T3", why: "the Personal fork's Research T3 integration names the T3 Code app it connects to" },
 ];
 
