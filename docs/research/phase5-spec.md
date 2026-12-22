@@ -79,3 +79,14 @@ Charts plot `metricHistory` values only, one point per recorded check. No cost c
 
 - Approval or question answering, artifact and checkpoint download, resource registration, instance purchase, provision reconciliation.
 - Polling: the view loads on open, after an action and on Refresh.
+
+## iPhone Companion boundary
+
+Phase 5 adds no Companion route, phone-protocol type or native screen.
+
+- Companion device tokens cannot reach `/api/research-t3*`, `/api/research-compute*` or `/api/bots/:id/research-*`. The Companion's default-deny allowlist (`companion/src/routes.ts`) does that job. The research handlers also refuse any request that arrives through a paired device (`fromPairedDevice` in `server/routes/research-t3.ts`), so a wider allowlist entry cannot expose them by accident.
+- A device that separately holds an admin server session (`omb_sess_`) is an owner web client, and the allowlist does not apply to it (`companion/src/session-route.ts`). That is outside this boundary and is a residual risk.
+- The phone sees what the Bot conversation already contains: research notices, including bounded T3 result and job-log excerpts, and `research_t3` tool rows. It can ask the Bot in chat. T3 threads are not turned into OpenMausBot conversations.
+- A phone can delete a bound Bot through the existing Bot route, which triggers research cleanup. That is existing behaviour, not changed here.
+- The native iPhone source is not in this repository: `ios/` and `android/` were removed in `0d6708c56a`. Any native research view needs this repository's allowlist and protocol changes and an update in the native client, which lives elsewhere and is unverified.
+
