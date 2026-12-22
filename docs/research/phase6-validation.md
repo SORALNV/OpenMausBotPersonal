@@ -1,8 +1,8 @@
 # Research T3 Phase 6 validation
 
 What was run, what passed, and what was not checked. Nothing here is a production result. The development T3 (port
-3773, `~/.t3`) was not contacted, no model, SSH, cloud or Colab call was made, nothing was merged, pushed, installed or
-registered with launchd.
+3773, `~/.t3`) was not contacted, no model, SSH, cloud or Colab call was made. The branch was merged into local `main`
+as `f2a35df4ae` (rollback base `ecd2d5e408`). Nothing was installed or registered with launchd.
 
 ## Commits
 
