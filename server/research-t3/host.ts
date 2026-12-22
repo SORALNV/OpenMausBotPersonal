@@ -1,7 +1,8 @@
 import { botDrivenConversation } from "../agents-turn.ts";
 import { homedir } from "node:os";
+import { createResearchRecordsRoutes } from "../routes/research-t3-records.ts";
 import { createResearchT3Routes } from "../routes/research-t3.ts";
-import type { RouteHandler } from "../routes/table.ts";
+import { PASS, type RouteHandler } from "../routes/table.ts";
 import type { Store } from "../store.ts";
 import { conversationLanguage, serverLine } from "../server-lines.ts";
 import { listBackups, restoreBundle, writeBackup, type BackupDeps } from "./backup.ts";
@@ -15,6 +16,10 @@ import { ResearchT3Service, toolArgsSchema } from "./service.ts";
 import { ResearchT3Store } from "./store.ts";
 import { ComputeStore } from "./compute/store.ts";
 import { ComputeService, type ComputeServiceDeps, type ExperimentEvent } from "./compute/service.ts";
+import { maskDeep, maskOutput } from "./output-redaction.ts";
+
+/** The first handler that claims a request answers it; the rest see only what it passed on. */
+const composeRoutes = (first: RouteHandler, second: RouteHandler): RouteHandler => async (ctx) => (await first(ctx)) === PASS ? second(ctx) : undefined;
 
 export { RESEARCH_T3_PROMPT } from "../drivers/agents-research-t3-tool.ts";
 
@@ -139,14 +144,17 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   return {
     service,
     compute,
-    route: createResearchT3Routes({ service, compute, recovery: {
+    route: composeRoutes(createResearchT3Routes({ service, compute, recovery: {
       researchStatus: () => store.status(),
       computeStatus: () => computeStore.status(),
       health: () => buildHealth({ directory: deps.directory, home, research: store, compute: computeStore, connector, lastTickAt: () => lastTickAt, now }),
       listBackups: () => listBackups(backups),
       createBackup: () => writeBackup(backups),
       restore: (name, opts) => restoreBundle(backups, name, opts),
-    } }),
+    } }), createResearchRecordsRoutes({
+      workspaceFor: (botId) => service.bindingFor(botId)?.workspacePath ?? null,
+      experiment: (experimentId) => computeStore.allExperiments().find((item) => item.id === experimentId) ?? null,
+    })),
     tick,
     start() { if (!timer && !closed) schedule(); },
     close() { closed = true; if (timer) clearTimeout(timer); timer = undefined; },
@@ -162,11 +170,12 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
         const result = ["list_compute_resources", "list_experiments", "submit_experiment", "get_experiment_status", "read_experiment_logs", "get_experiment_cost", "cancel_experiment"].includes(action)
           ? await compute.call(call.botId, parsed.data, call.stillActive)
           : await service.call(call.botId, parsed.data, call.stillActive);
-        return { status: 200, body: { ok: true, ...(result as Record<string, unknown>) } };
+        // Everything a Bot reads from research output is masked here, not only the owner's raw view.
+        return { status: 200, body: { ok: true, ...maskDeep(result as Record<string, unknown>).value } };
       } catch (error) {
         if (isResearchError(error)) {
           const computeAction = ["list_compute_resources", "list_experiments", "submit_experiment", "get_experiment_status", "read_experiment_logs", "get_experiment_cost", "cancel_experiment"].includes(parsed.data.action);
-          return refuse(error.status === 404 ? 409 : error.status, error.message, error.code,
+          return refuse(error.status === 404 ? 409 : error.status, maskOutput(error.message).text, error.code,
             error.outcomeUnknown ? { outcomeUnknown: true, note: computeAction
               ? "The external compute request may have been accepted. Do not submit it with a new clientRequestId; call get_experiment_status to reconcile the saved experiment."
               : "The request may have reached the research T3 and been acted on. Do not repeat it; call get_task_status to find out." } : {});

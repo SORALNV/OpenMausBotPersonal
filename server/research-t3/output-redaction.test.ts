@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { maskOutput } from "./output-redaction.ts";
+import { maskDeep, maskOutput } from "./output-redaction.ts";
 
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjYW5hcnkifQ.c2lnbmF0dXJlY2FuYXJ5";
 
@@ -24,6 +24,18 @@ describe("masking T3 output", () => {
   it("counts every secret once", () => {
     expect(maskOutput("Bearer canaryONE12345 then ghp_canaryABCDEFGHIJKLMNOPQRS").redactions).toBe(2);
     expect(maskOutput("API_KEY=canaryAPIKEY123").redactions).toBe(1);
+  });
+
+  it("masks every string in a nested result and leaves its other values alone", () => {
+    const result = {
+      ok: true, count: 2, missing: null, title: "run ghp_canaryABCDEFGHIJKLMNOPQRS",
+      items: [{ position: 1, text: "Bearer canaryBEARER0123456789", truncated: false }],
+      nested: { note: "API_KEY=canaryAPIKEY123" },
+    };
+    const out = maskDeep(result);
+    expect(JSON.stringify(out.value)).not.toMatch(/canary/u);
+    expect(out.value).toMatchObject({ ok: true, count: 2, missing: null, items: [{ position: 1, truncated: false }] });
+    expect(out.redactions).toBe(3);
   });
 
   it("returns ordinary text byte for byte", () => {

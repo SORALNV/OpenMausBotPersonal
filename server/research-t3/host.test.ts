@@ -123,6 +123,19 @@ describe("a research_t3 call", () => {
     expect(text).not.toContain(f.workspace("one"));
   });
 
+  it("masks credentials in what the Bot reads back from a task, while the rest of the text still arrives", async () => {
+    const f = await setup();
+    const started = await call(f, { action: "start_task", title: "Study", instructions: "Do it" });
+    const taskId = (started.body as { taskId: string }).taskId;
+    const threadId = f.fake.threadsIn("proj-1")[0]!.threadId;
+    f.fake.addMessage(threadId, "assistant", "Deploy step: Authorization: Bearer canaryBEARER0123456789 and API_KEY=canaryAPIKEY123");
+    const read = await call(f, { action: "read_task", taskId });
+    expect(read.status).toBe(200);
+    expect(JSON.stringify(read.body)).toContain("Deploy step");
+    expect(JSON.stringify(read.body)).not.toContain("canaryBEARER");
+    expect(JSON.stringify(read.body)).not.toContain("canaryAPIKEY");
+  });
+
   it("goes through the real tool entry point: callTool posts to the internal route and marks a refusal as an error", async () => {
     const f = await setup();
     const asked: Array<{ path: string; body: unknown }> = [];

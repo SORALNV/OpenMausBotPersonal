@@ -14,7 +14,7 @@ import { renderTable } from "./health.mjs";
  * Strings the packaged server bundle must contain. The bundle is minified and keeps no file names, so a module is
  * recognised by a string literal only it holds; add one per new module (records, repro).
  */
-export const SERVER_MARKERS = ["/api/research-t3", "/api/research-compute/", "/api/research-t3/health"];
+export const SERVER_MARKERS = ["/api/research-t3", "/api/research-compute/", "/api/research-t3/health", "research-records", "reproducibility.json"];
 
 const SERVER_DIR = join("Contents", "Resources", "server");
 const CHUNK = 1024 * 1024;
