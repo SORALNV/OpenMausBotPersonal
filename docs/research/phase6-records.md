@@ -1,6 +1,6 @@
 # Research T3 Phase 6: project records and reproducibility
 
-Two server modules over a bound research workspace. Nothing calls them yet: there is no route, tool or UI.
+Two server modules over a bound research workspace. Owner-only routes call them (see [operations.md](operations.md#project-records-and-manifests)); there is no research tool for Bots and no UI.
 
 | Module | Role |
 | --- | --- |
@@ -32,7 +32,7 @@ The check is not atomic: a process that changes the tree between the check and t
 - `readSelection(root, { paths, maxBytes })` returns only the named files. A path must be one of the two files or a file under a standard folder. The path as asked and as resolved must both qualify.
 - Refused, with a reason: hidden names, hard links, non-files, NUL bytes (binary), files over 2 MB, a private key block with no end, paths past the first 100, and anything after the byte cap is used up.
 - `maxBytes` caps the total returned, at most 1,000,000. A file cut by the cap says `truncated`.
-- Each file is redacted whole, then cut, with the handoff redaction (`redactSecrets`). Redaction matches known shapes only; it is not a guarantee that a file holds no secret. Known gap, in file reads and in manifest strings: for a quoted value with spaces in some forms (`PASSWORD="a b"`, `token: "x y"`) only the first word is masked.
+- Each file is redacted whole, then cut, with the handoff redaction (`redactSecrets`). Redaction matches known shapes only; it is not a guarantee that a file holds no secret. A quoted value with spaces (`PASSWORD="a b"`) is masked whole; a probe found it was partly visible before commit `5d280d30a2`. Other unquoted shapes are still matched by their own rules, so a credential in an unfamiliar format is not caught.
 
 ## Manifest
 
@@ -59,6 +59,6 @@ The check is not atomic: a process that changes the tree between the check and t
 ## Not implemented
 
 - No automatic git, artifact download or checkpoint retrieval.
-- No route, research tool or UI; routes come in a later integration step.
+- No research tool for Bots and no UI for records or manifests.
 - Nothing fills the caller-supplied manifest fields.
 - No update or regeneration of an existing manifest.

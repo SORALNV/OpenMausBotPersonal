@@ -140,7 +140,7 @@ Added:
 - While the task or compute store is unavailable, research routes answer 503 `store_unavailable` (before, task lists and bindings read as empty). `GET /api/research-t3`, health, backups and restore still answer.
 - `needsReconnect` is true for an expired credential.
 - The monitor sends one expiry notice per bound Bot and credential, in place of per-task connection notices.
-- Restored unfinished tasks and experiments carry `restoredHold` (also shown in owner summaries); see the restore steps in [`phase6-health-draft.md`](phase6-health-draft.md).
+- Restored unfinished tasks and experiments carry `restoredHold` (also shown in owner summaries); see the restore steps in [operations.md](operations.md#restore).
 
 ## Tests
 
@@ -151,3 +151,44 @@ pnpm exec vitest run server/research-t3 server/routes/research-t3.test.ts server
 ```
 
 `server/research-t3/testing/t3-0.1.16-tool-schemas.json` contains the real input schemas used by the integration, captured from an isolated T3 0.1.16 MCP probe. `fake-t3.ts` validates fixture behavior against them. This probe does not prove a live provider run or the behavior of T3 versions that have a newer events extension. The focused Phase 2 results and exact limits are in [phase2-validation.md](phase2-validation.md).
+
+## Phase 6 additions
+
+Module map (new files; `service.ts` is unchanged at 1051 lines and its ratchet entry is still 1055):
+
+| Path | Role |
+| --- | --- |
+| `server/research-t3/health.ts` | `buildHealth`: the owner health checks; `ok` only when every check is `ok` |
+| `server/research-t3/backup.ts` | Credential-free export, 0600 bundles, dry-run and overwrite-with-`.bak` restore, `restoredHold` |
+| `server/research-t3/output-redaction.ts` | `maskOutput` for one string and `maskDeep` for every string in a result |
+| `server/research-t3/records/` | Standard layout, non-destructive init, index, selective redacted read, path containment |
+| `server/research-t3/repro/` | Reproducibility manifest (JSON and Markdown) and its non-overwriting writer |
+| `server/routes/research-t3-records.ts` | Owner routes for records and manifests (see [operations.md](operations.md#project-records-and-manifests)) |
+| `scripts/research-t3/health.mjs`, `rotate.mjs`, `stage-check.mjs` | Operator scripts; `cli.mjs` gains `health` and `rotate-logs` |
+
+Wiring: `server/research-t3/host.ts` composes the existing owner route with the records route. The Bot-facing
+`research_t3` tool masks every string in a result before the Bot reads it (`host.ts`, `internal()`), and masks its error
+messages too. The owner's raw output route (`/tasks/:id/read`) masks server-side and reports `redaction: {applied, count}`.
+
+Shared redaction: `server/research-t3/handoff.ts` `redactSecrets` returns `{text, redactions}` and is used by handoff,
+records, manifests and output masking. It is not the same code as `shared/redact.ts` `redactSecretsInText`, which the
+rest of the app uses. Unifying the two is an open item.
+
+Fixed in this phase: a quoted value with spaces (`PASSWORD="a b"`) is masked whole (it was partly left visible); a
+half-written PRIVATE KEY block is refused by the records reader before masking runs.
+
+Routes added (owner-only; each refuses a paired device with 403 `owner_required`):
+
+- `GET /api/research-t3/health`, `GET|POST /api/research-t3/backups`, `POST /api/research-t3/restore`. These answer while storage is damaged.
+- `GET /api/bots/:botId/research-records`, `POST .../research-records/init|read|manifest`.
+
+Not built: a UI for health, backups, restore, records or the manifest; a Bot-facing tool for records.
+
+Tests added: `server/routes/research-t3-records.test.ts`, `server/research-t3/redaction.test.ts`,
+`server/research-t3/output-redaction.test.ts` (nested masking), a Bot `read_task` masking case in `host.test.ts`,
+`server/research-t3/records/{index,init,paths}.test.ts`, `repro/{manifest,write}.test.ts`,
+`server/research-t3/health.test.ts`, `backup.test.ts`, and `server/routes/research-t3-recovery.test.ts`. Run them with:
+
+```sh
+pnpm exec vitest run server/research-t3 server/routes/research-t3 scripts/research-t3
+```

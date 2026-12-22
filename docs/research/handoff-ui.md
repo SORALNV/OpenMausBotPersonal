@@ -65,4 +65,15 @@ New strings are `researchT3.manage.*` in `en.json`; other language packs use the
 - **Last sync.** The evidence code is shown as a phrase (`researchT3.manage.basis.*`, shared with experiments), with the code in the tooltip. The connection state is still the recorded word.
 - **Compute settings panel.** It reads `resources` and `policy.allowedResourceIds` without guards; a response missing either unmounts the whole section. The owner route sends both (`ownerPolicy` returns a schema-parsed policy or `null`), so test fixtures must send them too. The full-section test in `ResearchT3Section.dom.test.ts` has a complete fixture.
 
-None of these changes has been checked in a rendered app.
+These were checked in an isolated fixture of `ResearchT3Section` only (desktop 1280 px and 420 px, light and dark; no
+horizontal overflow, no clipped dropdown, full IDs in tooltips, copy buttons present, no canary text). The parent settings
+page was not rendered, and the packaged app was not run. Details: [phase6-validation.md](phase6-validation.md).
+
+### Phase 6 gaps (not built)
+
+- No UI for the owner health view, backups, restore, the records index or init, file reads, or the experiment manifest.
+  Their routes are in [handoff-backend.md](handoff-backend.md) and [operations.md](operations.md).
+- The settings view does not read `restoredHold`, so a restored held task looks like any other task there. Release it
+  through `POST /api/research-t3/tasks/:id/reconcile` until the view shows the hold.
+- One single-line task title still truncates at 420 px (the list row in `TaskPanel`); its full text is in a `title`
+  tooltip. The dropdowns no longer clip.

@@ -161,6 +161,67 @@ for `server.log` and the launchd logs. Installing it under `/etc/newsyslog.d/` i
 never writes `/etc`. newsyslog does not know whether the server is running, so a running server keeps writing into the
 renamed file until it restarts.
 
+## Health, backups and restore
+
+These owner routes answer even while the task or compute ledger is damaged; the other research routes answer 503
+`store_unavailable` in that state. None of them returns the T3 token or a compute credential.
+
+### Owner health API
+
+`GET /api/research-t3/health` returns `{ok, checkedAt, checks:[{id, status, detail}]}`. `status` is `ok`, `warn`,
+`fail` or `unknown`. `ok` is true only when every check is `ok`; `unknown` never counts as healthy. This is separate from
+the CLI `health` above, which looks at the service from outside the app.
+
+| id | What it reads | What to do when it is not `ok` |
+| --- | --- | --- |
+| `connection` | Saved credential and pinned environment | Connect (or reconnect) in Bot settings |
+| `environment` | `/.well-known/t3/environment` on the pinned loopback address only | `research-t3 status`; a different environment id means a different or wiped server |
+| `token_expiry` | `warn` under 3 days, `fail` after expiry | Reconnect |
+| `task_ledger`, `compute_ledger` | Whether the private files loaded | Restore a backup (below) |
+| `unknown_tasks` | Tasks of unknown outcome | Reconcile them |
+| `poller` | Age of the last monitor pass; `warn` over 90 s; `unknown` in the first 15 s after start | Restart OpenMausBot if it stays stale |
+| `base_dir` | Research base folder is owner-only and outside `~/.t3` | `chmod 700` the folder, or change it in settings |
+| `file_modes` | Private research files and backups are mode 0600 | `chmod 600` the named file |
+
+When the token expires, each bound Bot's main conversation gets one notice per sign-in. Nothing is sent to T3 with an
+expired token and no other address is tried.
+
+### Backups
+
+`POST /api/research-t3/backups` writes `<research base folder>/openmausbot-backups/backup-<time>-<id>.json` (0600, folder
+0700). It holds the connection settings, bindings, task ledger, compute ledger, experiment records and notification
+cursors. It never holds the T3 token or a compute provider credential. It does hold task instructions and T3 result
+excerpts, so treat it as private. Export is refused while storage is damaged, or if a saved credential's value appears
+inside a record. Handoff packages are not included. If no readable connection is saved, the default base folder
+`~/.t3-research` is used, so a custom base folder's backups are not listed until the settings file is readable again.
+There is no automatic backup and no pruning.
+
+`GET /api/research-t3/backups` lists `{name, size, createdAt}`.
+
+### Restore
+
+1. `POST /api/research-t3/restore` with `{"bundle": "<name from the list>", "dryRun": true}` shows which files would be
+   created or replaced.
+2. Repeat with `"dryRun": false, "overwrite": true`. Each live file is first copied to `<file>.bak-<time>` (0600) in the
+   private data folder. Without `overwrite` the restore refuses when any live file exists.
+3. Credential files are not touched. On a new machine, or if the bundle names another server, reconnect. Compute provider
+   credentials must be entered again.
+4. Restored unfinished tasks are marked `restoredHold`: they are not polled, launched or announced until the owner calls
+   `POST /api/research-t3/tasks/:id/reconcile` for each. Restored unfinished experiments are not monitored or announced,
+   except that an elapsed TTL still requests cancellation; owner cancel releases the hold. Budget auto-stop does not run
+   for a held experiment. Cloud instance TTL termination is not held: check restored compute resources before relying on
+   their instance state.
+5. A restored binding for a Bot that no longer exists is disabled.
+
+A restore is refused while a launch or submission is in flight.
+
+### Rolling back a restore
+
+The backup is data only and does not roll back the app. To undo a restore, stop OpenMausBot and copy the `.bak-<time>`
+files over the live ones. An older app version does not accept ledgers containing `restoredHold`: reconcile every held
+task (and cancel or untrack held experiments, or restore the `.bak` files) before installing an older build. Stopping or
+rolling back the app never stops T3 Threads or compute jobs.
+
 ## Checking a packaged app before staging
 
 ```sh
@@ -170,7 +231,8 @@ node scripts/research-t3/stage-check.mjs "/path/to/OpenMausBot Personal.app" [--
 Read-only; it builds and installs nothing. It runs `codesign --verify --deep --strict`, looks for every string in
 `SERVER_MARKERS` (in `stage-check.mjs`) in `Contents/Resources/server`, and fails if a file in the package names a
 `/Users/<name>/.t3` path or a link in it leads into `~/.t3`. Unlike `health`, it exits 0 only when every row is `ok`.
-The markers show that a route is in the bundle, not that it works.
+The markers show that a route is in the bundle, not that it works. Phase 6 added `research-records` and
+`reproducibility.json`, so a package built before Phase 6 fails this check.
 
 ## Approving threads that are waiting
 
@@ -313,3 +375,55 @@ Keep the four lifecycle actions separate:
 The server monitor runs alongside the Research T3 poller. It does not call an LLM, create a replacement job, renew credentials or auto-start an instance. It collects only provider/supervisor fields and explicit `OMB_METRIC` / `OMB_PROGRESS` lines. Unsupported metrics, checkpoint/artifact retrieval, and SSH/cloud actual cost remain `unknown`/unavailable. At present `autoStopOnBudget` requests job cancellation only when the owner enables it; it does not itself terminate an instance.
 
 No real SSH, RunPod, Vast.ai or Colab operation was included in Phase 4 fixture validation. Treat provider schemas and billing semantics as requiring review against the current provider documentation before connecting credentials. See [phase4-validation.md](phase4-validation.md) for the exact check results.
+
+## Project records and manifests
+
+Owner-only routes under a bound Bot. The records root is the bound Project's workspace folder.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/bots/:botId/research-records` | Index of the standard files and folders that exist (no contents), and a dry-run plan of what init would create |
+| `POST /api/bots/:botId/research-records/init` `{"dryRun": true\|false}` | Creates only the missing standard items. It never overwrites, edits or deletes; a conflict blocks all of it (409) |
+| `POST /api/bots/:botId/research-records/read` `{"paths": [...], "maxBytes": n}` | Redacted contents of the named files only, with refusals listed by path and reason |
+| `POST /api/bots/:botId/research-records/manifest` `{"experimentId": "exp_..."}` | Writes `experiments/<id>/reproducibility.json` and `.md` for one of the Bot's own experiments. Refuses to overwrite (409 `manifest_exists`) |
+
+None of these runs a model, a task or a compute action. Fields the experiment record does not hold (purpose, hypothesis,
+code commit, dataset, seed, run command) are written as `unknown` with a reason; the owner cannot fill them through the
+routes yet. Details and limits are in [phase6-records.md](phase6-records.md).
+
+There is no UI for records, the manifest, backups or restore in Phase 6. Use the routes or the CLI.
+
+## Production introduction checklist
+
+Phase 6 is not deployed. The steps below are separate, owner-approved actions. Nothing in the Phase 6 work performed the
+production steps; each one must be done and checked in order.
+
+1. **Review and merge.** Review `feat/research-t3-phase6` and [phase6-validation.md](phase6-validation.md). Merge into `main`
+   only with approval. Nothing has been merged or pushed.
+2. **Build and stage the Personal app** from the merged commit with
+   `OMB_PERSONAL_BASE_APP='/Applications/OpenMausBot Personal.app' node scripts/personal-build-app.mjs`. It builds into
+   `.privacy-dev/personal-build/<id>/` and installs nothing. Run `node scripts/research-t3/stage-check.mjs "<that .app>"`
+   and require every row `ok`. Install only through the existing Personal install mechanism, after approval, and keep a copy
+   of the current bundle first.
+3. **Register the launchd job** only after approval. Run `node scripts/research-t3/cli.mjs install` (dry run) and read the
+   plan. Check the plist with `plutil -lint`. Then `install --yes` with the production base directory, port 3774 and label
+   `com.sora.t3code.research`. Afterwards run `health` and require exit 0. Never use port 3773, `~/.t3` or the dev label.
+4. **Smoke-test the packaged app** by a real launch of the installed bundle. Confirm `GET /api/research-t3/health` answers
+   for the owner, the bound Bot's research task list loads, the companion does not reach research routes, and nothing
+   connects to port 3773. Record what was seen; a build or a fixture is not evidence of this step.
+5. **Rollback.**
+   - App: restore the saved bundle through the existing Personal runtime mechanism. Data stays.
+   - Service: `node scripts/research-t3/cli.mjs stop` keeps the plist, so it returns at login. `uninstall --yes` removes the
+     plist and keeps the data and logs.
+   - Data: restore a backup with a dry run first, then `overwrite: true`; each replaced file keeps a `.bak-<time>` copy.
+     Never delete a data directory to force a rollback.
+   - Downgrade: an older build does not accept `restoredHold`. Reconcile held tasks before going back.
+   - Stopping never stops a T3 Thread or a compute job; check them separately.
+
+## Native iOS update note
+
+The repository has no native iPhone or Android source (removed in `0d6708c56a`). Phase 6 did not change the Companion
+allowlist: research routes, including health, backups, restore and records, refuse paired-device requests with
+403 `owner_required`. A native client built later must not add research routes to its allowlist, and must keep its
+research surface at zero. This was checked by reading the code, not on a device. Phase 5 found that a paired phone can still
+delete a bound Bot; that is an open risk, not something Phase 6 fixed.
