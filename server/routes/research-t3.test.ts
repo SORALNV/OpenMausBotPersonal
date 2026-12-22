@@ -175,4 +175,15 @@ describe("the owner's research T3 routes", () => {
     expect(released.body).toMatchObject({ status: "unknown", trackingReleased: true, t3Stopped: false });
     expect((await api("GET", `/api/bots/bot-a/research-tasks`)).body.tasks[0].operations).toHaveLength(2);
   });
+
+  it("gives the owner each task's thread reference, never its instructions", async () => {
+    const { f, api } = await setup();
+    await api("PUT", "/api/research-t3", { baseUrl: f.fake.url, baseDir: f.baseDir });
+    await api("POST", "/api/research-t3/connect", {});
+    await api("PUT", "/api/bots/bot-a/research-binding", { projectId: "proj-1" });
+    const started = await f.host.service.startTask("bot-a", { title: "Referenced", instructions: "secret instructions" });
+    const listed = (await api("GET", "/api/bots/bot-a/research-tasks")).body;
+    expect(listed.tasks[0]).toMatchObject({ taskId: started.taskId, threadId: expect.any(String) });
+    expect(JSON.stringify(listed)).not.toContain("secret instructions");
+  });
 });

@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 
-import { api, ApiError, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t, intlLocale } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { Select } from "../Select";
 import { inputCls } from "./field";
+import { codeOf, policyOf, problem, selectionKey, short, type ModelOptionValue, type ModelPolicy, type ModelSelection } from "../research/model";
+import { buttonCls, Fact, Heading, Notice } from "../research/parts";
+import { ResearchManagement } from "../research/ResearchManagement";
 
 const OAUTH_ACCESS_LEVELS = [
   ["read-only", "researchT3.access.readOnly"],
@@ -39,46 +42,18 @@ interface Snapshot {
   connection: Connection | null;
   tasks: { unknown: number; pendingLaunch: number };
 }
-type ModelOptionValue = string | boolean;
-interface ModelSelection { instanceId: string; model: string; options?: Record<string, ModelOptionValue> }
 interface CapabilityOption { id: string; values: ModelOptionValue[]; default?: ModelOptionValue | null }
 interface CapabilityModel { id: string; label?: string; options?: CapabilityOption[] }
 interface CapabilityProvider { providerInstanceId: string; displayName?: string | null; driverKind: string; constraints: string[]; models: CapabilityModel[]; omittedModels?: number; available: boolean; availability: "available" | "unavailable" | "unknown" }
 interface Capabilities { environmentId: string; fetchedAt: number; providers: CapabilityProvider[]; search?: string; complete: boolean }
-interface ModelPolicy { defaultSelection: ModelSelection | null; allowedSelections: ModelSelection[]; priority: string[]; allowBotSwitch: boolean; autoSwitch: boolean; switchConditions: string[] }
 interface Binding { projectId: string; workspacePath: string; runtimeMode: RuntimeMode; purpose?: string; modelPolicy?: ModelPolicy; enabled: boolean; disabledReason?: string; revision: number }
 interface Project { id: string; title: string; archived: boolean; boundBotId: string | null }
 interface Draft { baseUrl: string; oauthAccess: OAuthAccessLevel; instanceId: string; model: string }
-interface OwnerTaskOperation { operationId: string; status: string; retryable: boolean; trackingReleased: boolean; error?: string }
-interface OwnerTask { taskId: string; title: string; projectId: string; status: string; t3Status?: string; providerInstanceId?: string; model?: string; modelSelection?: ModelSelection; failureKind?: string; handoffId?: string; handoffFromTaskId?: string; handoffToTaskIds?: string[]; connectionState?: string; lastSyncAt?: string; hasThread: boolean; retryable: boolean; trackingReleased: boolean; error?: string; operations?: OwnerTaskOperation[] }
 interface ComputeResourceSummary { id: string; name: string; provider: string; enabled: boolean; instanceState: string; billingStop: string; hourlyRateUsd: number | null; ancillaryReserveUsd: number; maxJobUsd: number | null; credentialConfigured: boolean }
 interface ComputePolicy { botId: string; environmentId: string; projectId: string; allowedResourceIds: string[]; allowBotSubmit: boolean; allowPaidProvisioning: boolean; autoStopOnBudget: boolean; stallAfterMinutes: number; periodDays: number; periodBudgetUsd: number | null; maxJobUsd: number | null; maxRuntimeSeconds: number; maxConcurrentJobs: number; maxInstances: number }
 /** What the owner is asked to confirm before connect or disconnect goes ahead; each flag is sent back as the server names it. */
 interface Confirm { action: "connect" | "disconnect"; environment: boolean }
 
-const ERROR_KEYS: Record<string, LocaleKey> = {
-  owner_required: "researchT3.error.ownerRequired",
-  not_connected: "researchT3.error.notConnected",
-  credentials_expired: "researchT3.error.expired",
-  unauthorized: "researchT3.error.expired",
-  project_gone: "researchT3.error.projectGone",
-  project_taken: "researchT3.error.projectTaken",
-  unsupported: "researchT3.error.unsupported",
-  conflict: "researchT3.error.conflict",
-  workspace_invalid: "researchT3.error.workspaceInvalid",
-  invalid_base_url: "researchT3.error.invalidBaseUrl",
-  store_unavailable: "researchT3.error.storeUnavailable",
-  launch_outstanding: "researchT3.error.launchOutstanding",
-  capability_denied: "researchT3.error.capabilityDenied",
-  environment_mismatch: "researchT3.error.environmentMismatch",
-  unreachable: "researchT3.error.connectionFailed",
-  timeout: "researchT3.error.connectionFailed",
-  setup_failed: "researchT3.error.connectionFailed",
-  t3_error: "researchT3.error.connectionFailed",
-  too_large: "researchT3.error.connectionFailed",
-};
-/** The server's own sentence says why a connection failed; it is already free of secrets. */
-const WITH_DETAIL = new Set(["unreachable", "timeout", "setup_failed", "t3_error", "too_large"]);
 const DISABLED_REASONS: Record<string, LocaleKey> = {
   unbound: "researchT3.binding.reason.unbound",
   "bot-deleted": "researchT3.binding.reason.botDeleted",
@@ -86,45 +61,14 @@ const DISABLED_REASONS: Record<string, LocaleKey> = {
   "environment-changed": "researchT3.binding.reason.environmentChanged",
 };
 
-const codeOf = (error: unknown): string => {
-  if (!(error instanceof ApiError)) return "";
-  const code = error.body?.code;
-  if (typeof code === "string") return code;
-  return error.status === 403 ? "owner_required" : error.status === 404 ? "not_found" : "";
-};
-
-function problem(error: unknown): string {
-  const code = codeOf(error);
-  if (code === "not_found") return t("researchT3.error.notOffered");
-  const key = ERROR_KEYS[code];
-  if (key) return WITH_DETAIL.has(code) && error instanceof Error && error.message ? `${t(key)} ${error.message}` : t(key);
-  return error instanceof Error && error.message ? error.message : t("researchT3.error.generic");
-}
-
 const accessLabel = (level: string) => {
   const entry = OAUTH_ACCESS_LEVELS.find(([id]) => id === level);
   return entry ? t(entry[1]) : level;
 };
-const short = (id: string) => (id.length > 12 ? `${id.slice(0, 8)}…` : id);
 const expiry = (at: number) => new Date(at).toLocaleDateString(intlLocale(), { dateStyle: "medium" });
-const selectionKey = (selection: ModelSelection) => `${selection.instanceId}/${selection.model}/${JSON.stringify(Object.fromEntries(Object.entries(selection.options ?? {}).sort(([a], [b]) => a.localeCompare(b))))}`;
-const emptyPolicy = (): ModelPolicy => ({ defaultSelection: null, allowedSelections: [], priority: [], allowBotSwitch: false, autoSwitch: false, switchConditions: [] });
-const policyOf = (policy?: ModelPolicy): ModelPolicy => ({ ...emptyPolicy(), ...policy, defaultSelection: policy?.defaultSelection ?? null,
-  allowedSelections: policy?.allowedSelections ?? [], priority: policy?.priority?.length ? policy.priority : (policy?.allowedSelections ?? []).map(selectionKey), switchConditions: policy?.switchConditions ?? [] });
-function suggestedTaskSelection(task: OwnerTask, policy: ModelPolicy): ModelSelection | undefined {
-  const current = task.modelSelection;
-  if (task.status === "failed" && task.failureKind && policy.switchConditions.includes(task.failureKind) && current) {
-    const fallback = policy.priority.map((key) => policy.allowedSelections.find((candidate) => selectionKey(candidate) === key))
-      .find((candidate) => candidate && selectionKey(candidate) !== selectionKey(current));
-    if (fallback) return fallback;
-  }
-  return current && policy.allowedSelections.some((candidate) => selectionKey(candidate) === selectionKey(current))
-    ? current : policy.defaultSelection ?? policy.allowedSelections.find((candidate) => selectionKey(candidate) === policy.priority[0]);
-}
 const post = (path: string, body: Record<string, unknown>, timeoutMs = 30_000) =>
   api<Snapshot>(path, { method: "POST", body: JSON.stringify(body), timeoutMs });
 
-const buttonCls = "ui-button ui-button-sm";
 const primaryCls = "ui-button ui-button-sm ui-button-primary";
 
 /** Whether this window may manage Research T3: the Personal build, signed in as the owner or an admin. */
@@ -136,25 +80,6 @@ export function useShowsResearchT3(): boolean {
 export function ResearchT3Section({ bot }: { bot: Pick<Bot, "id"> }) {
   const shown = useShowsResearchT3();
   return shown ? <ResearchT3 key={bot.id} botId={bot.id} /> : null;
-}
-
-function Heading({ children }: { children: ReactNode }) {
-  return <h3 className="text-[13px] font-medium text-ink">{children}</h3>;
-}
-
-function Fact({ label, value, ...rest }: { label: string; value: ReactNode; "data-research-fact"?: string }) {
-  return (
-    <div className="flex min-w-0 items-baseline justify-between gap-3 text-[13px]" {...rest}>
-      <span className="shrink-0 text-ink-secondary">{label}</span>
-      <span className="min-w-0 truncate text-right text-ink">{value}</span>
-    </div>
-  );
-}
-
-function Notice({ tone, children }: { tone: "error" | "status"; children: ReactNode }) {
-  return tone === "error"
-    ? <p role="alert" className="text-[12px] leading-relaxed text-danger">{children}</p>
-    : <p role="status" className="flex items-center gap-1 text-[12px] text-success"><Check size={13} />{children}</p>;
 }
 
 function ResearchT3({ botId }: { botId: string }) {
@@ -169,12 +94,7 @@ function ResearchT3({ botId }: { botId: string }) {
   const [modelProvider, setModelProvider] = useState("");
   const [modelName, setModelName] = useState("");
   const [modelOptions, setModelOptions] = useState<Record<string, ModelOptionValue>>({});
-  const [taskSwitches, setTaskSwitches] = useState<Record<string, { key: string; strategy: "same-thread" | "handoff" }>>({});
-  const [handoffs, setHandoffs] = useState<Record<string, { markdown: string }>>({});
   const [runtimeModeDraft, setRuntimeModeDraft] = useState<RuntimeMode | null>(null);
-  const [ownerTasks, setOwnerTasks] = useState<OwnerTask[]>([]);
-  const [taskError, setTaskError] = useState<string | null>(null);
-  const [taskBusy, setTaskBusy] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
@@ -198,9 +118,8 @@ function ResearchT3({ botId }: { botId: string }) {
       setSnapshot(next);
       if (!next.available) return;
       const bound = await api<{ binding: Binding | null }>(`/api/bots/${botId}/research-binding`);
-      const taskState = await api<{ tasks: OwnerTask[] }>(`/api/bots/${botId}/research-tasks`);
       if (alive.current) {
-        setBinding(bound.binding ?? null); setRuntimeModeDraft(null); setOwnerTasks(taskState.tasks);
+        setBinding(bound.binding ?? null); setRuntimeModeDraft(null);
         setPurposeDraft(bound.binding?.purpose ?? ""); setModelPolicyDraft(policyOf(bound.binding?.modelPolicy));
       }
     } catch (error) {
@@ -357,67 +276,6 @@ function ResearchT3({ botId }: { botId: string }) {
     const allowedSelections = policy.allowedSelections.filter((item) => selectionKey(item) !== key);
     updatePolicy({ allowedSelections, priority: policy.priority.filter((item) => item !== key), defaultSelection: policy.defaultSelection && selectionKey(policy.defaultSelection) === key ? null : policy.defaultSelection });
   };
-  const switchTask = async (taskId: string) => {
-    const task = ownerTasks.find((item) => item.taskId === taskId);
-    const defaultModel = task ? suggestedTaskSelection(task, policy) : undefined;
-    const currentInstance = task?.providerInstanceId ?? task?.modelSelection?.instanceId;
-    const defaultStrategy = defaultModel && currentInstance && currentInstance !== defaultModel.instanceId ? "handoff" as const : "same-thread" as const;
-    const choice = taskSwitches[taskId] ?? (defaultModel ? { key: selectionKey(defaultModel), strategy: defaultStrategy } : undefined);
-    const selectedModel = choice && policy.allowedSelections.find((item) => selectionKey(item) === choice.key);
-    if (!choice || !selectedModel) return;
-    const strategy = !currentInstance || currentInstance !== selectedModel.instanceId ? "handoff" : choice.strategy;
-    if (strategy === "handoff" && !window.confirm(t("researchT3.tasks.confirmHandoff"))) return;
-    setTaskBusy(`${taskId}:switch`); setTaskError(null);
-    try {
-      await api(`/api/research-t3/tasks/${taskId}/switch`, { method: "POST", body: JSON.stringify({ modelSelection: selectedModel, strategy }), timeoutMs: 60_000 });
-      const next = await api<{ tasks: OwnerTask[] }>(`/api/bots/${botId}/research-tasks`);
-      if (alive.current) setOwnerTasks(next.tasks);
-    } catch (error) { if (alive.current) setTaskError(problem(error)); }
-    finally { if (alive.current) setTaskBusy(null); }
-  };
-  const loadHandoff = async (taskId: string) => {
-    setTaskBusy(`${taskId}:handoff`); setTaskError(null);
-    try {
-      const value = await api<{ markdown: string }>(`/api/research-t3/tasks/${taskId}/handoff`);
-      if (alive.current) setHandoffs((current) => ({ ...current, [taskId]: value }));
-    } catch (error) { if (alive.current) setTaskError(problem(error)); }
-    finally { if (alive.current) setTaskBusy(null); }
-  };
-
-  const taskAction = async (taskId: string, action: "reconcile" | "retry" | "release-tracking") => {
-    const key = `${taskId}:${action}`;
-    if (action === "retry" && !window.confirm(t("researchT3.tasks.confirmRetry"))) return;
-    if (action === "release-tracking" && !window.confirm(t("researchT3.tasks.confirmRelease"))) return;
-    setTaskBusy(key);
-    setTaskError(null);
-    try {
-      await api(`/api/research-t3/tasks/${taskId}/${action}`, { method: "POST", body: "{}", timeoutMs: 30_000 });
-      const next = await api<{ tasks: OwnerTask[] }>(`/api/bots/${botId}/research-tasks`);
-      if (alive.current) setOwnerTasks(next.tasks);
-    } catch (error) {
-      if (alive.current) setTaskError(problem(error));
-    } finally {
-      if (alive.current) setTaskBusy(null);
-    }
-  };
-
-  const operationAction = async (taskId: string, operationId: string, action: "reconcile" | "retry" | "release-tracking") => {
-    const key = `${taskId}:${operationId}:${action}`;
-    if (action === "retry" && !window.confirm(t("researchT3.tasks.confirmOperationRetry"))) return;
-    if (action === "release-tracking" && !window.confirm(t("researchT3.tasks.confirmOperationRelease"))) return;
-    setTaskBusy(key);
-    setTaskError(null);
-    try {
-      await api(`/api/research-t3/tasks/${taskId}/operations/${operationId}/${action}`, { method: "POST", body: "{}", timeoutMs: 30_000 });
-      const next = await api<{ tasks: OwnerTask[] }>(`/api/bots/${botId}/research-tasks`);
-      if (alive.current) setOwnerTasks(next.tasks);
-    } catch (error) {
-      if (alive.current) setTaskError(problem(error));
-    } finally {
-      if (alive.current) setTaskBusy(null);
-    }
-  };
-
   if (loadError && !snapshot) {
     return (
       <div className="flex flex-col gap-2 rounded-xl border border-hairline/40 bg-card p-4" data-research-t3>
@@ -445,6 +303,9 @@ function ResearchT3({ botId }: { botId: string }) {
   return (
     <div className="flex flex-col gap-4" data-research-t3>
       <p className="text-[13px] leading-relaxed text-ink-secondary">{t("researchT3.intro")}</p>
+
+      {current && <ResearchManagement key={current.projectId} botId={botId} binding={current} projectTitle={projects?.find((project) => project.id === current.projectId)?.title ?? null}
+        connected={link ? link.connected : null} fallbackModel={link?.modelSelection ?? null} />}
 
       <section className="flex flex-col gap-3 rounded-xl border border-hairline/40 bg-card p-4" data-research-connection>
         <Heading>{t("researchT3.connection.title")}</Heading>
@@ -665,99 +526,10 @@ function ResearchT3({ botId }: { botId: string }) {
         {bindingNote.status && <Notice tone="status">{bindingNote.status}</Notice>}
       </section>
 
-      <section className="flex flex-col gap-3 rounded-xl border border-hairline/40 bg-card p-4" data-research-tasks>
+      {current === null && <section className="flex flex-col gap-3 rounded-xl border border-hairline/40 bg-card p-4" data-research-tasks>
         <Heading>{t("researchT3.tasks.title")}</Heading>
-        {ownerTasks.length === 0 ? <p className="text-[13px] text-ink-secondary">{t("researchT3.tasks.empty")}</p> : (
-          <div className="flex flex-col gap-3">
-            {ownerTasks.slice(0, 12).map((task) => (
-              <article key={task.taskId} className="flex flex-col gap-1 border-t border-hairline/40 pt-2" data-research-task={task.taskId}>
-                <Fact label={t("researchT3.tasks.state")} value={`${task.title} · ${task.status}${task.t3Status ? ` (${task.t3Status})` : ""}`} />
-                {(task.providerInstanceId || task.model || task.modelSelection) && <Fact label={t("researchT3.tasks.model")} value={`${task.providerInstanceId ?? task.modelSelection?.instanceId ?? "unknown"} · ${task.model ?? task.modelSelection?.model ?? "unknown"}`} />}
-                {task.lastSyncAt && <Fact label={t("researchT3.tasks.syncState")} value={`${task.connectionState ?? "unknown"} · ${new Date(task.lastSyncAt).toLocaleString(intlLocale(), { dateStyle: "short", timeStyle: "short" })}`} />}
-                {task.error && <p className="text-[12px] leading-relaxed text-ink-secondary">{task.error}</p>}
-                {task.failureKind && task.failureKind !== "unknown" && <p className="text-[12px] text-warning">{t("researchT3.tasks.failure", { kind: task.failureKind })}</p>}
-                {task.handoffFromTaskId && <p className="break-all text-[12px] text-ink-secondary">{t("researchT3.tasks.handoffFrom", { taskId: task.handoffFromTaskId })}</p>}
-                {task.handoffToTaskIds?.map((target) => <p key={target} className="break-all text-[12px] text-ink-secondary">{t("researchT3.tasks.handoffTo", { taskId: target })}</p>)}
-                {task.trackingReleased && <p className="text-[12px] text-warning">{t("researchT3.tasks.released")}</p>}
-                {task.hasThread && ["completed", "failed", "stopped"].includes(task.status) && policy.allowedSelections.length > 0 && !task.trackingReleased && (() => {
-                  const taskChoice = taskSwitches[task.taskId];
-                  const defaultModel = suggestedTaskSelection(task, policy);
-                  const selectionValue = taskChoice?.key ?? (defaultModel ? selectionKey(defaultModel) : "");
-                  const currentInstance = task.providerInstanceId ?? task.modelSelection?.instanceId;
-                  const selectedCandidate = policy.allowedSelections.find((candidate) => selectionKey(candidate) === selectionValue);
-                  const requiresHandoff = !currentInstance || !!selectedCandidate && currentInstance !== selectedCandidate.instanceId;
-                  const strategy = requiresHandoff ? "handoff" : taskChoice?.strategy ?? "same-thread";
-                  return <div className="flex min-w-0 flex-col gap-2 rounded-md bg-muted/30 p-2" data-research-task-switch>
-                    <label className="block">
-                      <div className="mb-1 text-[12px] text-ink-secondary">{t("researchT3.tasks.switchModel")}</div>
-                      <Select className="w-full" aria-label={t("researchT3.tasks.switchModel")} disabled={taskBusy !== null} value={selectionValue} onChange={(event) => {
-                        const candidate = policy.allowedSelections.find((item) => selectionKey(item) === event.target.value);
-                        const nextStrategy = !currentInstance || !candidate || currentInstance !== candidate.instanceId ? "handoff" as const : strategy;
-                        setTaskSwitches((current) => ({ ...current, [task.taskId]: { key: event.target.value, strategy: nextStrategy } }));
-                      }}>
-                        {policy.allowedSelections.map((candidate) => <option key={selectionKey(candidate)} value={selectionKey(candidate)}>{candidate.instanceId} · {candidate.model}</option>)}
-                      </Select>
-                    </label>
-                    <label className="block">
-                      <div className="mb-1 text-[12px] text-ink-secondary">{t("researchT3.tasks.strategy")}</div>
-                      <Select className="w-full" aria-label={t("researchT3.tasks.strategy")} disabled={taskBusy !== null} value={strategy} onChange={(event) => setTaskSwitches((current) => ({ ...current, [task.taskId]: { key: selectionValue, strategy: event.target.value as "same-thread" | "handoff" } }))}>
-                        <option value="same-thread" disabled={requiresHandoff}>{t("researchT3.tasks.sameThread")}</option>
-                        <option value="handoff">{t("researchT3.tasks.handoff")}</option>
-                      </Select>
-                    </label>
-                    <div><button type="button" className={buttonCls} disabled={taskBusy !== null || !selectionValue} onClick={() => void switchTask(task.taskId)}>
-                      {taskBusy === `${task.taskId}:switch` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.applySwitch")}
-                    </button></div>
-                  </div>;
-                })()}
-                {task.handoffId && <div className="flex min-w-0 flex-col gap-2">
-                  <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void loadHandoff(task.taskId)}>
-                    {taskBusy === `${task.taskId}:handoff` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.viewHandoff")}
-                  </button>
-                  {handoffs[task.taskId] && <details className="min-w-0 rounded-md bg-muted/30 p-2" open>
-                    <summary className="cursor-pointer text-[12px] text-ink-secondary">{t("researchT3.tasks.handoffPackage")}</summary>
-                    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink">{handoffs[task.taskId]!.markdown}</pre>
-                  </details>}
-                </div>}
-                {(task.status === "unknown" || task.status === "pending-launch") && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void taskAction(task.taskId, "reconcile")}>
-                      {taskBusy === `${task.taskId}:reconcile` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.reconcile")}
-                    </button>
-                    {task.retryable && !task.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void taskAction(task.taskId, "retry")}>
-                      {taskBusy === `${task.taskId}:retry` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.retry")}
-                    </button>}
-                    {!task.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void taskAction(task.taskId, "release-tracking")}>
-                      {taskBusy === `${task.taskId}:release-tracking` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.release")}
-                    </button>}
-                  </div>
-                )}
-                {(task.operations ?? []).map((operation) => (
-                  <div key={operation.operationId} className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/30 p-2" data-research-operation={operation.operationId}>
-                    <Fact label={t("researchT3.tasks.operation")} value={`${operation.operationId.slice(0, 11)}… · ${operation.status}`} />
-                    {operation.error && <p className="text-[12px] leading-relaxed text-ink-secondary">{operation.error}</p>}
-                    {(operation.status === "unknown" || operation.status === "pending-send") && (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void operationAction(task.taskId, operation.operationId, "reconcile")}>
-                          {taskBusy === `${task.taskId}:${operation.operationId}:reconcile` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.operationReconcile")}
-                        </button>
-                        {operation.retryable && !operation.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void operationAction(task.taskId, operation.operationId, "retry")}>
-                          {taskBusy === `${task.taskId}:${operation.operationId}:retry` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.operationRetry")}
-                        </button>}
-                        {!operation.trackingReleased && <button type="button" className={buttonCls} disabled={taskBusy !== null} onClick={() => void operationAction(task.taskId, operation.operationId, "release-tracking")}>
-                          {taskBusy === `${task.taskId}:${operation.operationId}:release-tracking` && <Loader2 size={13} className="animate-spin" />}{t("researchT3.tasks.operationRelease")}
-                        </button>}
-                      </div>
-                    )}
-                    {operation.trackingReleased && <p className="text-[12px] text-warning">{t("researchT3.tasks.operationReleased")}</p>}
-                  </div>
-                ))}
-              </article>
-            ))}
-          </div>
-        )}
-        {taskError && <Notice tone="error">{taskError}</Notice>}
-      </section>
+        <p className="text-[13px] text-ink-secondary">{t("researchT3.tasks.empty")}</p>
+      </section>}
       {current?.enabled && link?.environmentId && <ComputeSettingsPanel botId={botId} environmentId={link.environmentId} projectId={current.projectId} />}
     </div>
   );

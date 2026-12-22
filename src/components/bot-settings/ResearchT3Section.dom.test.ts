@@ -65,6 +65,9 @@ function server(state: { snap?: unknown; bound?: unknown; list?: unknown; tasks?
     if (path === "/api/bots/scout/research-compute-policy" && method === "GET") return { policy: live.computePolicy, resources: live.computeResources };
     if (path === "/api/bots/scout/research-compute-policy" && method === "PUT") { live.computePolicy = body ?? null; return { policy: live.computePolicy }; }
     if (path.startsWith("/api/research-t3/capabilities")) return capabilities;
+    if (path.startsWith("/api/research-compute/experiments")) return { experiments: [] };
+    if (path.startsWith("/api/research-compute/provisions")) return { provisions: [] };
+    if (path === "/api/research-compute/capabilities") return { providers: [] };
     if (/^\/api\/research-t3\/tasks\/rt_[0-9a-f]{16}\/switch$/u.test(path) && method === "POST") return { taskId: path.split("/")[4], ...body };
     if (/^\/api\/research-t3\/tasks\/rt_[0-9a-f]{16}\/handoff$/u.test(path) && method === "GET") return { markdown: "# Handoff fixture" };
     if (path === "/api/bots/scout/research-binding" && method === "PUT") {

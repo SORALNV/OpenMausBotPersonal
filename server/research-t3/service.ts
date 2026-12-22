@@ -385,7 +385,7 @@ export class ResearchT3Service {
     let epoch: string | undefined;
     try { epoch = this.deps.connector.currentEpoch(); } catch { /* read-only history controls remain visible */ }
     return { tasks: this.store.allTasks().filter((task) => task.botId === botId).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map((task) => ({
-      taskId: task.id, title: task.title, projectId: task.projectId, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
+      taskId: task.id, ...(task.t3ThreadId ? { threadId: task.t3ThreadId } : {}), title: task.title, projectId: task.projectId, status: task.status, ...(task.t3Status ? { t3Status: task.t3Status } : {}),
       ...(task.modelSelection ? { modelSelection: task.modelSelection } : {}), ...(task.threadProviderInstanceId ? { providerInstanceId: task.threadProviderInstanceId } : {}), ...(task.threadModel ? { model: task.threadModel } : {}),
       ...(task.failureKind ? { failureKind: task.failureKind } : {}), ...(task.handoffId ? { handoffId: task.handoffId } : {}),
       ...(task.handoffFromTaskId ? { handoffFromTaskId: task.handoffFromTaskId } : {}), ...(task.handoffToTaskIds?.length ? { handoffToTaskIds: task.handoffToTaskIds } : {}),

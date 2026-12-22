@@ -47,3 +47,11 @@ Strings are in `src/locales/en.json` with the safety, sync and operation labels 
 ## UI test coverage
 
 `src/components/bot-settings/ResearchT3Section.dom.test.ts` exercises Personal/owner gating, connection facts and failures, capability/model policy, project binding/unbinding, task switching/recovery, compute panel gating, policy save and API error display. Compute controls use a single-column grid and wrapped resource labels at 420px. The Phase 4 fixture result is in [phase4-validation.md](phase4-validation.md); earlier checks are in [phase1-final-validation.md](phase1-final-validation.md), [phase2-validation.md](phase2-validation.md) and [phase3-validation.md](phase3-validation.md).
+
+## Phase 5 management view
+
+For a Bot with a binding record, `ResearchT3Section` renders `src/components/research/ResearchManagement.tsx` above the connection settings. The Phase 4 task panel moved to `research/TaskPanel.tsx`; its labels, confirmations and `data-research-*` hooks are unchanged. A Bot with no binding keeps the empty task card and loads nothing from `research/`'s sources. See [`phase5-spec.md`](phase5-spec.md) for components, data sources, unknown fields and the four compute operations.
+
+States handled: loading, per-source error beside the summary, empty tasks and experiments, binding off, waiting for approval, disabled or absent operations, not-collected metrics.
+
+New strings are `researchT3.manage.*` in `en.json`; other language packs use the English fallback. Tests: `src/components/research/ResearchManagement.dom.test.ts`.
