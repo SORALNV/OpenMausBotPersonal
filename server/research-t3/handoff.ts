@@ -38,9 +38,9 @@ export interface HandoffPackage {
   references: { taskId: string; threadId: string; runId: string | null; history: "Research T3 user-visible messages and filtered activity" };
 }
 
-const safeText = (value: string | null | undefined, max = 12_000): string | null => {
-  if (!value) return null;
-  let clean = value
+/** Masks secret-shaped text. Line breaks are kept. A private key block without its END line is not matched. */
+export const redactSecrets = (value: string): string =>
+  value
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu, "[redacted private key]")
     .replace(/\bBearer\s+[^\s"'<>]+/giu, "Bearer [redacted]")
     .replace(/\b(OPENAI_API_KEY|ANTHROPIC_API_KEY|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|SECRET)\s*[:=]\s*[^\s,;]+/giu, "$1=[redacted]")
@@ -48,7 +48,11 @@ const safeText = (value: string | null | undefined, max = 12_000): string | null
     .replace(/(--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|client[-_]?secret|password|passwd|passphrase|secret|token)(?:=\s*|\s+))[^\s]+/giu, "$1[redacted]")
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[A-Z0-9]{16})\b/gu, "[redacted secret]")
     .replace(/\beyJ[\w-]{10,}\.[\w.-]{10,}\b/gu, "[redacted token]")
-    .replace(/([?&](?:token|key|secret|code|client_secret)=)[^&\s]+/giu, "$1[redacted]")
+    .replace(/([?&](?:token|key|secret|code|client_secret)=)[^&\s]+/giu, "$1[redacted]");
+
+const safeText = (value: string | null | undefined, max = 12_000): string | null => {
+  if (!value) return null;
+  let clean = redactSecrets(value)
     .replace(/\p{Cc}/gu, " ")
     .trim();
   if (clean.length > max) clean = `${clean.slice(0, max - 1)}…`;
