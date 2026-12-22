@@ -331,7 +331,7 @@ export class ResearchT3Service {
         modelSelection: connection.modelSelection ?? null,
         connected: credentialUsable, grantedOAuthAccess: credentials?.oauthAccess ?? null, credentialExpiresAt: credentials?.expiresAt ?? null,
         expiringSoon: Boolean(credentials && credentials.expiresAt - at < 7 * 86_400_000),
-        needsReconnect: Boolean(credentials && (credentials.oauthAccess !== connection.oauthAccess || credentials.baseUrl !== connection.baseUrl)),
+        needsReconnect: Boolean(credentials && (credentials.expiresAt <= at || credentials.oauthAccess !== connection.oauthAccess || credentials.baseUrl !== connection.baseUrl)),
       } : null,
       bindings: this.store.bindings().map((binding) => ({ botId: binding.botId, projectId: binding.projectId, workspacePath: binding.workspacePath, runtimeMode: binding.runtimeMode, enabled: binding.enabled, ...(binding.disabledReason ? { disabledReason: binding.disabledReason } : {}), revision: binding.revision, updatedAt: binding.updatedAt })),
       tasks: { total: tasks.length, unknown: tasks.filter((task) => task.status === "unknown").length, pendingLaunch: tasks.filter((task) => task.status === "pending-launch").length },
@@ -376,7 +376,7 @@ export class ResearchT3Service {
       ...(task.connectionState ? { connectionState: task.connectionState } : {}), ...(task.lastSyncAt ? { lastSyncAt: new Date(task.lastSyncAt).toISOString() } : {}), ...(task.syncEvidence ? { syncEvidence: task.syncEvidence } : {}),
       hasThread: Boolean(task.t3ThreadId), retryable: Boolean(task.pendingMessage && !task.trackingReleasedAt && task.effectiveRuntimeMode && epoch === task.sessionEpoch
         && this.store.binding(task.botId)?.enabled && this.store.binding(task.botId)?.environmentId === task.environmentId && this.store.binding(task.botId)?.projectId === task.projectId),
-      trackingReleased: Boolean(task.trackingReleasedAt), ...(task.error ? { error: task.error } : {}), ...(task.abandonedAt ? { abandoned: true } : {}),
+      trackingReleased: Boolean(task.trackingReleasedAt), ...(task.restoredHold ? { restoredHold: true } : {}), ...(task.error ? { error: task.error } : {}), ...(task.abandonedAt ? { abandoned: true } : {}),
       createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString() })) };
   }
 
@@ -420,7 +420,7 @@ export class ResearchT3Service {
     return this.serial(id, async () => {
       const task = this.store.task(id);
       if (!task) throw new ResearchError("task_not_found", "No such research task.");
-      return this.view(await this.refresh(task));
+      return this.view(await this.refresh(this.store.patchTask(id, { restoredHold: undefined })));
     });
   }
 
@@ -518,7 +518,7 @@ export class ResearchT3Service {
   }
 
   private async emitTaskEvent(task: ResearchTask, event: { key: string; kind: "running" | "waiting-input" | "completed" | "failed" | "stopped" | "stalled" | "connection"; status: string; detail?: string }): Promise<boolean> {
-    if (!this.deps.onTaskEvent || task.trackingReleasedAt) return false;
+    if (!this.deps.onTaskEvent || task.trackingReleasedAt || task.restoredHold) return false;
     const keys = task.notificationKeys ?? [];
     const eventKey = createHash("sha256").update(event.key).digest("hex");
     if (keys.includes(eventKey)) return true;
@@ -562,7 +562,7 @@ export class ResearchT3Service {
     this.available();
     const at = this.now();
     const due = this.store.allTasks().filter((task) => {
-      if ((!ACTIVE_FOR_SYNC.has(task.status) && !task.notificationPending) || task.trackingReleasedAt || this.launching.has(task.id)) return false;
+      if ((!ACTIVE_FOR_SYNC.has(task.status) && !task.notificationPending) || task.trackingReleasedAt || task.restoredHold || this.launching.has(task.id)) return false;
       const binding = this.store.binding(task.botId);
       if (!binding?.enabled || binding.environmentId !== task.environmentId || binding.projectId !== task.projectId) return false;
       if (task.notificationPending && TERMINAL.has(task.status)) return at >= (task.nextSyncAt ?? task.lastSyncAt ?? task.createdAt);
@@ -911,7 +911,7 @@ export class ResearchT3Service {
       lastSeenAt: at, lastSyncAt: at, nextSyncAt: at + POLL_ACTIVE_MS, syncFailures: 0, connectionState: "connected", syncEvidence: "launch-response",
       ...(current?.connectionState === "disconnected" ? { connectionNotificationPending: true } : {}),
       ...(thread.latestRunId ? { lastRunId: thread.latestRunId } : {}), ...(current?.status !== status ? { lastStateChangeAt: at } : {}),
-      ...(status === "running" || status === "waiting-input" || TERMINAL.has(status) ? { notificationPending: true } : {}), error: undefined, note, pendingMessage: undefined });
+      ...(status === "running" || status === "waiting-input" || TERMINAL.has(status) ? { notificationPending: true } : {}), error: undefined, note, pendingMessage: undefined, restoredHold: undefined });
   }
 
   async getTaskStatus(botId: string, id: string) {

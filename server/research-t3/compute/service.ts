@@ -277,7 +277,7 @@ export class ComputeService {
     const resource = this.store.resource(experiment.resourceId); if (!resource) throw new ResearchError("resource_scope", "The experiment resource profile is missing.");
     if (!this.adapter(resource.provider).capabilities.operations.includes("cancel_job")) throw new ResearchError("unsupported", "This provider does not support job cancellation.");
     const result = await this.adapter(resource.provider).cancel(resource, this.store.secret(resource.id), experiment);
-    return { experiment: this.publicExperiment(this.store.patchExperiment(id, { status: "unknown", connectionState: "connected", syncEvidence: "provider-status", error: "Cancellation requested; verify status separately." })), cancellationAccepted: result.accepted, instanceTerminated: false };
+    return { experiment: this.publicExperiment(this.store.patchExperiment(id, { restoredHold: undefined, status: "unknown", connectionState: "connected", syncEvidence: "provider-status", error: "Cancellation requested; verify status separately." })), cancellationAccepted: result.accepted, instanceTerminated: false };
   }
   async ownerTerminate(id: string, confirm: boolean) {
     if (!confirm) throw new ResearchError("confirmation_required", "Explicit owner confirmation is required to terminate an instance.", { status: 400 });
@@ -407,7 +407,7 @@ export class ComputeService {
   }
   private emit(experiment: Experiment, kind: ExperimentEvent["kind"], status: string, detail?: string): void {
     const key = `experiment:${experiment.id}:${kind}:${status}`;
-    if (experiment.notificationKeys.includes(key)) return;
+    if (experiment.restoredHold || experiment.notificationKeys.includes(key)) return;
     const accepted = this.deps.onEvent?.({ botId: experiment.botId, experimentId: experiment.id, eventKey: key, kind, status, title: experiment.title, provider: experiment.provider, ...(detail ? { detail } : {}) }) ?? false;
     if (accepted) this.store.patchExperiment(experiment.id, { notificationKeys: [...experiment.notificationKeys, key].slice(-100) });
   }
@@ -491,7 +491,8 @@ export class ComputeService {
         }
       } catch { this.store.patchResource(resource.id, { instanceState: "unknown", billingStop: "unknown" }); }
     }
-    for (const experiment of this.store.allExperiments().filter((item) => !item.trackingReleasedAt && ACTIVE.has(item.status)).slice(0, Math.max(1, Math.min(limit, 32)))) await this.syncOne(experiment);
+    for (const experiment of this.store.allExperiments().filter((item) => !item.trackingReleasedAt && ACTIVE.has(item.status)
+      && (!item.restoredHold || this.now() >= item.expiresAt)).slice(0, Math.max(1, Math.min(limit, 32)))) await this.syncOne(experiment);
   }
   async call(botId: string, args: ToolArgs, stillActive: () => void = () => {}): Promise<Record<string, unknown>> {
     switch (args.action) {

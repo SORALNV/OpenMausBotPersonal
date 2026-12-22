@@ -18,6 +18,10 @@ Current implementation on `feat/research-t3-phase4`, based on `feat/research-t3-
 | `server/research-t3/compute/store.ts` | Owner-private resource, secret, provision and experiment persistence with unknown-state preservation |
 | `server/research-t3/compute/adapters.ts` | Capability-declared SSH, Vast.ai and RunPod adapters; Colab manual-only adapter |
 | `server/research-t3/compute/service.ts` | Preflight budget/TTL/idempotency enforcement, owner provisioning, separate lifecycle actions and bounded monitor reconciliation |
+| `server/research-t3/health.ts` | Read-only health report |
+| `server/research-t3/backup.ts` | Credential-free backup bundles and guarded restore |
+| `server/research-t3/output-redaction.ts` | Masks credential-shaped text in the owner's `read` output, with the handoff patterns |
+| `server/research-t3/expiry-notice.ts` | One sign-in expiry notice per bound Bot and credential |
 | `server/research-t3/owner-view.ts` | The owner-facing summary of one ledger task |
 | `server/research-t3/host.ts` | Bot tool/conversation checks, bounded T3/compute monitor timer and main-conversation message delivery |
 | `server/routes/research-t3.ts` | Admin-only research, compute profile, policy, provision and experiment management routes |
@@ -108,12 +112,17 @@ All routes are `admin` scope only, refuse a paired Companion device with 403 `ow
 | `POST /api/research-t3/tasks/:taskId/operations/:operationId/retry` | Owner-confirmed same-id retry after complete-history reconciliation |
 | `POST /api/research-t3/tasks/:taskId/operations/:operationId/release-tracking` | Clear only OMB follow-up tracking; T3 may still have received it |
 | `POST /api/research-t3/tasks/prune` | Terminal-only pruning |
+| `GET /api/research-t3/health` | `{ok, checkedAt, checks:[{id,status:ok\|warn\|fail\|unknown,detail}]}`; `ok` only if every check is `ok`. Probes only the pinned loopback address |
+| `GET /api/research-t3/backups` | `{backups:[{name,size,createdAt}]}` |
+| `POST /api/research-t3/backups` | `{}` → `{backup:{name,size,createdAt}}`; no path input |
+| `POST /api/research-t3/restore` | `{bundle,dryRun,overwrite?}` → `{bundle,dryRun,requiresOverwrite,files:[{file,action,backup?}],available?}`; `bundle` is a listed file name. 400 bad name or damaged bundle, 404 unknown name, 409 `conflict` without `overwrite` or while a request is in flight |
 
 The Bot tool is registered only if a binding is active and the conversation belongs to that Bot, is not a room, and was started by a person's turn. Call-time checks repeat those gates and the selected-tool capability. The model cannot supply project/environment/thread ids, change policy or runtime permissions, or select outside the approved candidates. Actions are `project_status`, `list_tasks`, `start_task`, `send_message`, `switch_task_model`, `get_task_status`, `read_task`, and `stop_task`.
 
 ## Failure and security notes
 
-- Not covered by the owner follow-up routes: item text from `read` is T3's own output and is not secret-masked; `read` returns the messages view only, not activity; answering a T3 approval or question still happens in the Research T3 UI; an admin session that is not a Companion device (a paired owner browser or Cloud session) is still accepted.
+- The owner `read` route masks credential-shaped item text and adds `redaction:{applied:true,count}`. Pattern masking is not a guarantee. The Bot-facing `read_task` and other fields (title, error, note) are not masked by it.
+- Not covered by the owner follow-up routes: `read` returns the messages view only, not activity; answering a T3 approval or question still happens in the Research T3 UI; an admin session that is not a Companion device (a paired owner browser or Cloud session) is still accepted.
 
 - T3 `t3_thread_list` is scoped by explicit `projectId`; client code drops any thread whose reported `projectId` differs.
 - The pinned environment id is checked after MCP initialization, including reconnect after a T3 restart. There is no fallback host.
@@ -122,12 +131,23 @@ The Bot tool is registered only if a binding is active and the conversation belo
 - T3 thread history is not copied into the OMB ledger. `read_task` output is clipped and marked external.
 - User-level T3/harness processes and provider configuration are still shared with the same macOS user. Dedicated base-dir data separation is not an OS sandbox.
 
+## Recovery
+
+Already true, now covered by `recovery.test.ts`: a restart launches nothing again; an interrupted launch becomes `unknown` and an owner retry reuses its `clientRequestId`; persisted notification keys and message markers prevent a second completion notice; a damaged file makes the store unavailable and is never written over; an expired credential is refused before any request and there is no fallback address.
+
+Added:
+
+- While the task or compute store is unavailable, research routes answer 503 `store_unavailable` (before, task lists and bindings read as empty). `GET /api/research-t3`, health, backups and restore still answer.
+- `needsReconnect` is true for an expired credential.
+- The monitor sends one expiry notice per bound Bot and credential, in place of per-task connection notices.
+- Restored unfinished tasks and experiments carry `restoredHold` (also shown in owner summaries); see the restore steps in [`phase6-health-draft.md`](phase6-health-draft.md).
+
 ## Tests
 
 Run focused coverage with:
 
 ```sh
-pnpm exec vitest run server/research-t3 server/routes/research-t3.test.ts src/components/bot-settings/ResearchT3Section.dom.test.ts
+pnpm exec vitest run server/research-t3 server/routes/research-t3.test.ts server/routes/research-t3-recovery.test.ts src/components/bot-settings/ResearchT3Section.dom.test.ts
 ```
 
 `server/research-t3/testing/t3-0.1.16-tool-schemas.json` contains the real input schemas used by the integration, captured from an isolated T3 0.1.16 MCP probe. `fake-t3.ts` validates fixture behavior against them. This probe does not prove a live provider run or the behavior of T3 versions that have a newer events extension. The focused Phase 2 results and exact limits are in [phase2-validation.md](phase2-validation.md).

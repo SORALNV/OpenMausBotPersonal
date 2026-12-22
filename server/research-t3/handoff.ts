@@ -38,17 +38,35 @@ export interface HandoffPackage {
   references: { taskId: string; threadId: string; runId: string | null; history: "Research T3 user-visible messages and filtered activity" };
 }
 
+const SECRET_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu, "[redacted private key]"],
+  // A block cut off by a length limit has no END line.
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/gu, "[redacted private key]"],
+  [/\bBearer\s+[^\s"'<>]+/giu, "Bearer [redacted]"],
+  [/\b(OPENAI_API_KEY|ANTHROPIC_API_KEY|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|SECRET)\s*[:=]\s*[^\s,;]+/giu, "$1=[redacted]"],
+  [/\b([A-Z_][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, "$1=[redacted]"],
+  [/(--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|client[-_]?secret|password|passwd|passphrase|secret|token)(?:=\s*|\s+))[^\s]+/giu, "$1[redacted]"],
+  [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[A-Z0-9]{16})\b/gu, "[redacted secret]"],
+  [/\beyJ[\w-]{10,}\.[\w.-]{10,}\b/gu, "[redacted token]"],
+  [/([?&](?:token|key|secret|code|client_secret)=)[^&\s]+/giu, "$1[redacted]"],
+];
+
+/** Masks credential-shaped text and counts what it masked. Text with nothing to mask is returned unchanged. */
+export function redactSecrets(value: string): { text: string; redactions: number } {
+  let text = value, redactions = 0;
+  for (const [pattern, replacement] of SECRET_RULES) {
+    text = text.replace(pattern, (...found: unknown[]) => {
+      const match = String(found[0]), out = replacement.replace("$1", () => String(found[1]));
+      if (out !== match) redactions += 1;
+      return out;
+    });
+  }
+  return { text, redactions };
+}
+
 const safeText = (value: string | null | undefined, max = 12_000): string | null => {
   if (!value) return null;
-  let clean = value
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu, "[redacted private key]")
-    .replace(/\bBearer\s+[^\s"'<>]+/giu, "Bearer [redacted]")
-    .replace(/\b(OPENAI_API_KEY|ANTHROPIC_API_KEY|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|SECRET)\s*[:=]\s*[^\s,;]+/giu, "$1=[redacted]")
-    .replace(/\b([A-Z_][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, "$1=[redacted]")
-    .replace(/(--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|client[-_]?secret|password|passwd|passphrase|secret|token)(?:=\s*|\s+))[^\s]+/giu, "$1[redacted]")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[A-Z0-9]{16})\b/gu, "[redacted secret]")
-    .replace(/\beyJ[\w-]{10,}\.[\w.-]{10,}\b/gu, "[redacted token]")
-    .replace(/([?&](?:token|key|secret|code|client_secret)=)[^&\s]+/giu, "$1[redacted]")
+  let clean = redactSecrets(value).text
     .replace(/\p{Cc}/gu, " ")
     .trim();
   if (clean.length > max) clean = `${clean.slice(0, max - 1)}…`;

@@ -5314,6 +5314,7 @@
   "server.researchT3.stalled": "Seit 30 Minuten gab es keine Statusänderung. Prüfe diesen Thread.",
   "server.researchT3.connection": "Die Verbindung zur Forschungsumgebung ist nicht verfügbar. Der Aufgabenstatus bleibt unbekannt, bis er geprüft werden kann.",
   "server.researchT3.reconnected": "Die Verbindung zur Forschungsumgebung ist wieder da. OpenMausBot prüft den bestehenden Thread.",
+  "server.researchT3.expired": "Die Anmeldung beim Forschungsserver ist abgelaufen. Verbinde es in den Bot-Einstellungen neu. Nichts wurde wiederholt oder anderswohin gesendet.",
   "server.researchT3.inspect": "Öffne die Forschungsansicht, um diesen Thread zu prüfen.",
   "server.researchT3.started": "Die Forschungsaufgabe läuft in ihrem bestehenden Thread.",
   "server.researchT3.original": "Wörtlicher Auszug aus der Ausgabe der Forschungsumgebung:\n{output}",

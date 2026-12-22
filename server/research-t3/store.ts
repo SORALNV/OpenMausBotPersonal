@@ -46,11 +46,22 @@ export class ResearchT3Store {
   private failure: string | null = null;
   private readonly now: () => number;
 
+  private readonly directory: string;
+
   constructor(directory: string, now: () => number = Date.now) {
     this.now = now;
+    this.directory = directory;
     this.settings = new PrivateJson(join(directory, "research-t3.json"), settingsFileSchema, this.file);
     this.creds = new PrivateJson(join(directory, "research-t3-credentials.json"), credentialsFileSchema, { version: 2, credentials: null });
     this.ledger = new PrivateJson(join(directory, "research-t3-tasks.json"), tasksFileSchema, { version: 1, tasks: [] });
+    this.reload();
+  }
+
+  /** Reads the three files again, replacing everything held in memory. */
+  reload(): void {
+    const directory = this.directory;
+    this.failure = null;
+    this.file = { version: 2, connection: null, bindings: [] }; this.credentials = null; this.tasks = [];
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const info = lstatSync(directory);

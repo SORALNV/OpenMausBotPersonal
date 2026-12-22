@@ -461,6 +461,7 @@
   "server.researchT3.stalled": "No state change has been observed for 30 minutes. Check this Thread.",
   "server.researchT3.connection": "The Research T3 connection is unavailable. Task state remains unknown until it can be checked.",
   "server.researchT3.reconnected": "The Research T3 connection is back. OpenMausBot is checking the existing Thread.",
+  "server.researchT3.expired": "The research server sign-in has expired. Reconnect it in Bot settings. Nothing was retried or sent anywhere else.",
   "server.researchT3.inspect": "Open the Research T3 UI to inspect this Thread.",
   "server.researchT3.started": "The research task is running in its existing T3 Thread.",
   "server.researchT3.original": "Verbatim excerpt from T3 output:\n{output}",

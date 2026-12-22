@@ -132,6 +132,8 @@ export const experimentSchema = z.strictObject({
   progressHash: z.string().regex(/^[0-9a-f]{64}$/u).optional(), lastProgressAt: z.number().int().nonnegative().optional(),
   error: z.string().max(600).optional(), notificationKeys: z.array(z.string().min(1).max(200)).max(100).default([]),
   trackingReleasedAt: z.number().int().nonnegative().optional(),
+  /** Restored from a backup: not monitored (until its TTL) and never announced until the owner acts on it. */
+  restoredHold: z.boolean().optional(),
   instanceTermination: z.enum(["not-requested", "requested", "confirmed", "unknown"]).default("not-requested"),
   billingStop: z.enum(["not-checked", "resource-absent", "unknown"]).default("not-checked"),
 });

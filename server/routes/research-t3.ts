@@ -1,7 +1,11 @@
 import { z } from "zod";
+import type { listBackups, restoreBundle, writeBackup } from "../research-t3/backup.ts";
 import { isResearchError, ResearchError } from "../research-t3/errors.ts";
+import type { Health } from "../research-t3/health.ts";
+import { maskOutput } from "../research-t3/output-redaction.ts";
 import { modelPolicyInputSchema, modelSelectionSchema, runtimeModeSchema } from "../research-t3/schemas.ts";
 import type { ResearchT3Service } from "../research-t3/service.ts";
+import type { StoreStatus } from "../research-t3/store.ts";
 import type { ComputeService } from "../research-t3/compute/service.ts";
 import { computeCreateInstanceSchema, computePolicySchema, computeResourceInputSchema } from "../research-t3/compute/schemas.ts";
 import { fromPairedDevice } from "../request-auth.ts";
@@ -15,13 +19,33 @@ const bindBody = z.strictObject({ projectId: z.string().min(1).max(300), expecte
 const messageBody = z.strictObject({ message: z.string().min(1).max(4000) });
 const switchBody = z.strictObject({ modelSelection: modelSelectionSchema, strategy: z.enum(["same-thread", "handoff"]) });
 
+const backupBody = z.strictObject({});
+const restoreBody = z.strictObject({ bundle: z.string().min(1).max(200), dryRun: z.boolean(), overwrite: z.boolean().optional() });
+
+export interface ResearchRecovery {
+  researchStatus(): StoreStatus;
+  computeStatus(): StoreStatus;
+  health(): Promise<Health>;
+  listBackups(): ReturnType<typeof listBackups>;
+  createBackup(): ReturnType<typeof writeBackup>;
+  restore(name: string, opts: { dryRun: boolean; overwrite?: boolean }): ReturnType<typeof restoreBundle>;
+}
+/** These answer while storage is damaged: they are how the owner sees it and repairs it. */
+const ALWAYS_ANSWERS = new Set(["/api/research-t3", "/api/research-t3/health", "/api/research-t3/backups", "/api/research-t3/restore"]);
+
+const masked = <T extends { items: unknown[] }>(read: T) => {
+  let count = 0;
+  const items = (read.items as Array<{ text: string }>).map((item) => { const out = maskOutput(item.text); count += out.redactions; return { ...item, text: out.text }; });
+  return { ...read, items, redaction: { applied: true, count } };
+};
+
 const binding = (value: ReturnType<ResearchT3Service["bindingFor"]>) => value && ({ botId: value.botId, projectId: value.projectId, workspacePath: value.workspacePath, enabled: value.enabled,
   runtimeMode: value.runtimeMode, ...(value.purpose !== undefined ? { purpose: value.purpose } : {}), ...(value.modelPolicy ? { modelPolicy: value.modelPolicy } : {}),
   ...(value.disabledReason ? { disabledReason: value.disabledReason } : {}), revision: value.revision, createdAt: value.createdAt, updatedAt: value.updatedAt });
 
 /** Owner-only settings for the research T3 integration. Nothing here returns the credential; a Bot has no way to reach it. */
-export function createResearchT3Routes(deps: { service: ResearchT3Service; compute: ComputeService }): RouteHandler {
-  const { service, compute } = deps;
+export function createResearchT3Routes(deps: { service: ResearchT3Service; compute: ComputeService; recovery: ResearchRecovery }): RouteHandler {
+  const { service, compute, recovery } = deps;
   return async ({ req, res, path, method, auth, json, readBody }) => {
     const bound = path.match(/^\/api\/bots\/([\w-]+)\/research-binding$/u);
     const botTasks = path.match(/^\/api\/bots\/([\w-]+)\/research-tasks$/u);
@@ -40,6 +64,19 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service; compu
       return parsed.data;
     };
     try {
+      // A damaged ledger reads as empty: refuse rather than answer "no tasks" or "no binding".
+      const stored = ALWAYS_ANSWERS.has(path) ? { ok: true as const } : path.startsWith("/api/research-compute/") || botComputePolicy ? recovery.computeStatus() : recovery.researchStatus();
+      if (!stored.ok) throw new ResearchError("store_unavailable", stored.reason);
+      if (path === "/api/research-t3/health" && method === "GET") return json(res, 200, await recovery.health());
+      if (path === "/api/research-t3/backups") {
+        if (method === "GET") return json(res, 200, { backups: recovery.listBackups() });
+        if (method === "POST") { await body(backupBody); return json(res, 200, { backup: recovery.createBackup() }); }
+        return json(res, 405, { error: "method not allowed" });
+      }
+      if (path === "/api/research-t3/restore" && method === "POST") {
+        const input = await body(restoreBody);
+        return json(res, 200, recovery.restore(input.bundle, { dryRun: input.dryRun, ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }) }));
+      }
       if (bound) {
         const botId = bound[1]!;
         if (method === "GET") return json(res, 200, { binding: binding(service.bindingFor(botId)) });
@@ -142,7 +179,7 @@ export function createResearchT3Routes(deps: { service: ResearchT3Service; compu
       if (method === "GET" && readOutput) {
         const after = new URL(req.url ?? path, "http://localhost").searchParams.get("after");
         if (after !== null && !/^\d{1,15}$/u.test(after)) throw new ResearchError("invalid_request", "after must be a non-negative integer.");
-        return json(res, 200, await service.readTask(service.ownerTask(readOutput[1]!).botId, readOutput[1]!, after === null ? undefined : Number(after)));
+        return json(res, 200, masked(await service.readTask(service.ownerTask(readOutput[1]!).botId, readOutput[1]!, after === null ? undefined : Number(after))));
       }
       const operation = path.match(/^\/api\/research-t3\/tasks\/(rt_[0-9a-f]{16})\/operations\/(op_[0-9a-f]{32})\/(reconcile|retry|release-tracking)$/u);
       if (method === "POST" && operation) {

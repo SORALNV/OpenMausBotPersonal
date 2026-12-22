@@ -215,6 +215,8 @@ export const taskSchema = z.strictObject({
   abandonedAt: stamp.optional(),
   /** The owner stopped tracking an unknown launch here; this never means the T3 thread was stopped. */
   trackingReleasedAt: stamp.optional(),
+  /** Restored from a backup: not polled or announced until the owner reconciles it. */
+  restoredHold: z.boolean().optional(),
   /** The owner may retry only by explicitly asking to reuse the original T3 request id in the same OAuth session. */
   ownerRetryCount: z.number().int().nonnegative().optional(),
   lastOwnerRetryAt: stamp.optional(),

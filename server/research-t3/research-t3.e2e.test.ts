@@ -175,3 +175,15 @@ it("disables the binding of a deleted Bot, keeps its record, and frees the proje
   expect((await api("GET", `/api/bots/${doomed}/research-binding`)).body.binding).toMatchObject({ enabled: false, disabledReason: "bot-deleted", projectId: "proj-2" });
   expect((await api("PUT", `/api/bots/${bound}/research-binding`, { projectId: "proj-2" })).status).toBe(200);
 });
+
+it("starts with a damaged task ledger: research routes refuse, ordinary routes and turns still answer", async () => {
+  const file = join(dataDir, "private", "research-t3-tasks.json");
+  writeFileSync(file, "{damaged", { mode: 0o600 });
+  await restart();
+  expect((await api("GET", "/api/research-t3")).body).toMatchObject({ available: false, unavailableReason: expect.any(String) });
+  expect(await api("GET", "/api/research-t3/tasks")).toMatchObject({ status: 503, body: { code: "store_unavailable" } });
+  expect((await api("GET", "/api/bots")).status).toBe(200);
+  const launched = await turn(unbound, "Are you still there?", "Plain reply.");
+  expect(launched.mcpConfig.mcpServers.agents.env).not.toHaveProperty("OMB_RESEARCH_T3");
+  expect(readFileSync(file, "utf8")).toBe("{damaged");
+});

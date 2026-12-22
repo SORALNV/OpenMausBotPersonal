@@ -31,12 +31,22 @@ export class ComputeStore {
   private experiments: Experiment[] = [];
   private failure: string | undefined;
   private readonly now: () => number;
+  private readonly directory: string;
 
   constructor(directory: string, now: () => number = Date.now) {
     this.now = now;
+    this.directory = directory;
     this.settingsFile = new PrivateFile(join(directory, "research-compute.json"), computeSettingsSchema, this.settings);
     this.secretsFile = new PrivateFile(join(directory, "research-compute-secrets.json"), computeSecretsSchema, { version: 1, secrets: {} });
     this.experimentsFile = new PrivateFile(join(directory, "research-experiments.json"), experimentsSchema, { version: 1, experiments: [] });
+    this.reload();
+  }
+
+  /** Reads the three files again, replacing everything held in memory. */
+  reload(): void {
+    const directory = this.directory, now = this.now;
+    this.failure = undefined;
+    this.settings = { version: 1, resources: [], policies: [], provisions: [] }; this.secrets = {}; this.experiments = [];
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const stat = lstatSync(directory);
@@ -56,6 +66,9 @@ export class ComputeStore {
 
   status(): { ok: true } | { ok: false; reason: string } { return this.failure ? { ok: false, reason: this.failure } : { ok: true }; }
   private writable(): void { if (this.failure) throw new ResearchError("store_unavailable", this.failure); }
+  /** Everything but the secrets. */
+  ledger(): { settings: ComputeSettings; experiments: Experiment[] } { return clone({ settings: this.settings, experiments: this.experiments }); }
+  secretValues(): string[] { return Object.values(this.secrets); }
   resources(): ComputeResource[] { return clone(this.settings.resources); }
   resource(id: string): ComputeResource | undefined { const value = this.settings.resources.find((item) => item.id === id); return value && clone(value); }
   policy(botId: string, environmentId: string, projectId: string): ComputePolicy | undefined { const value = this.settings.policies.find((item) => item.botId === botId && item.environmentId === environmentId && item.projectId === projectId); return value && clone(value); }

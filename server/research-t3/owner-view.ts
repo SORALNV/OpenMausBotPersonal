@@ -15,7 +15,7 @@ export function ownerView(task: ResearchTask, epoch: string | undefined, binding
       && binding?.enabled && binding?.environmentId === task.environmentId && binding?.projectId === task.projectId,
       trackingReleased: Boolean(operation.trackingReleasedAt), ...(operation.runId ? { runId: operation.runId } : {}), ...(operation.t3MessageId ? { t3MessageId: operation.t3MessageId } : {}), ...(operation.error ? { error: operation.error } : {}),
       createdAt: new Date(operation.createdAt).toISOString(), updatedAt: new Date(operation.updatedAt).toISOString() })),
-    trackingReleased: Boolean(task.trackingReleasedAt), ...(task.error ? { error: task.error } : {}),
+    trackingReleased: Boolean(task.trackingReleasedAt), ...(task.restoredHold ? { restoredHold: true } : {}), ...(task.error ? { error: task.error } : {}),
     createdAt: new Date(task.createdAt).toISOString(), updatedAt: new Date(task.updatedAt).toISOString(),
   };
 }

@@ -1,9 +1,13 @@
 import { botDrivenConversation } from "../agents-turn.ts";
+import { homedir } from "node:os";
 import { createResearchT3Routes } from "../routes/research-t3.ts";
 import type { RouteHandler } from "../routes/table.ts";
 import type { Store } from "../store.ts";
 import { conversationLanguage, serverLine } from "../server-lines.ts";
+import { listBackups, restoreBundle, writeBackup, type BackupDeps } from "./backup.ts";
 import { ResearchConnector } from "./connector.ts";
+import { credentialExpired, deliverExpiryNotices } from "./expiry-notice.ts";
+import { buildHealth } from "./health.ts";
 import { isResearchError } from "./errors.ts";
 import { HandoffStore } from "./handoff.ts";
 import type { RunCli } from "./oauth-setup.ts";
@@ -34,6 +38,8 @@ export interface ResearchT3Host {
   route: RouteHandler;
   start(): void;
   close(): void;
+  /** One monitor pass: T3 tasks, compute experiments and the sign-in expiry notice. */
+  tick(): Promise<void>;
   /** Whether research_t3 is listed to this Bot in this conversation: the same on every turn of it. */
   listed(botId: string, threadId: string, automated?: boolean): boolean;
   /** One research_t3 call. `scopeAllows` and `personTurn` are the server's own facts about the calling turn, never the model's. */
@@ -48,6 +54,8 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   const deliverTaskEvent = (event: Parameters<NonNullable<ConstructorParameters<typeof ResearchT3Service>[0]["onTaskEvent"]>>[0]): boolean => {
     const bot = deps.store.bot(event.botId);
     const binding = service.bindingFor(event.botId);
+    // The one expiry notice stands for every task's lost connection.
+    if (event.kind === "connection" && credentialExpired(store, (deps.now ?? Date.now)())) return true;
     if (!bot?.threadId || deps.store.groupByThread(bot.threadId) || !binding?.enabled || binding.environmentId !== store.connection()?.environmentId) return false;
     const task = store.task(event.taskId);
     if (!task || task.botId !== event.botId || task.environmentId !== binding.environmentId || task.projectId !== binding.projectId) return false;
@@ -101,10 +109,17 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  let lastTickAt: number | undefined;
+  const now = deps.now ?? Date.now;
+  const tick = async () => {
+    await Promise.allSettled([service.syncTrackedTasks(4), compute.reconcileTracked(8)]);
+    try { deliverExpiryNotices({ store, omb: deps.store, now: now() }); } catch { console.warn("research-t3: the expiry notice could not be delivered"); }
+    lastTickAt = now();
+  };
   const schedule = () => {
     if (closed) return;
     timer = setTimeout(() => {
-      void Promise.allSettled([service.syncTrackedTasks(4), compute.reconcileTracked(8)]).finally(schedule);
+      void tick().finally(schedule);
       timer?.unref?.();
     }, 15_000);
     timer.unref?.();
@@ -118,10 +133,21 @@ export function createResearchT3Host(deps: ResearchT3HostDeps): ResearchT3Host {
   };
   const refuse = (status: number, error: string, code: string, extra: Record<string, unknown> = {}) => ({ status, body: { error, code, ...extra } });
 
+  const home = deps.home ?? homedir();
+  const backups: BackupDeps = { directory: deps.directory, home, research: store, compute: computeStore, botExists: (botId) => Boolean(deps.store.bot(botId)), now };
+
   return {
     service,
     compute,
-    route: createResearchT3Routes({ service, compute }),
+    route: createResearchT3Routes({ service, compute, recovery: {
+      researchStatus: () => store.status(),
+      computeStatus: () => computeStore.status(),
+      health: () => buildHealth({ directory: deps.directory, home, research: store, compute: computeStore, connector, lastTickAt: () => lastTickAt, now }),
+      listBackups: () => listBackups(backups),
+      createBackup: () => writeBackup(backups),
+      restore: (name, opts) => restoreBundle(backups, name, opts),
+    } }),
+    tick,
     start() { if (!timer && !closed) schedule(); },
     close() { closed = true; if (timer) clearTimeout(timer); timer = undefined; },
     listed: (botId, threadId, automated = false) => !automated && service.hasActiveBinding(botId) && ownConversation(botId, threadId),
